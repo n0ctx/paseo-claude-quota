@@ -14,24 +14,26 @@ import { Text, View } from "react-native";
 import { isolatedCommand } from "../shared/launch-command.ts";
 import { displaySettings, type Display } from "../shared/settings.ts";
 import { deleteReadings, type Snapshot } from "../shared/snapshot.ts";
-import { AccountSection, Notice, type Theme } from "./account.tsx";
+import { AccountSection, hostNote, Notice, type Theme } from "./account.tsx";
 import { useMessages } from "./messages.ts";
+import type { MergedSnapshot } from "./newest.ts";
 import { useDisplay, useNow, useSnapshot } from "./state.ts";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** The same view as the sidebar popover, so a change below shows its effect at once. */
-function Reading({ snapshot, display, theme }: { snapshot: Snapshot; display: Display; theme: Theme }) {
+function Reading({ snapshot, display, theme }: { snapshot: MergedSnapshot; display: Display; theme: Theme }) {
   const { t } = useMessages();
+  const note = hostNote(snapshot);
   const now = useNow();
   return (
     <SettingsSection title={t("settings.reading")}>
       <SettingsCard>
-        {snapshot.collects ? null : (
+        {note ? (
           <View style={{ padding: 16 }}>
-            <Notice theme={theme} text={t("windowsHost")} />
+            <Notice theme={theme} text={t(note)} icon={snapshot.borrowed ? "Info" : undefined} />
           </View>
-        )}
+        ) : null}
         {snapshot.accounts.length > 0 ? (
           snapshot.accounts.map((account) => (
             <View key={account.key} style={{ padding: 16 }}>
@@ -204,7 +206,7 @@ function SavedRow() {
 
 export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
   const { t } = useMessages();
-  const snapshot = useSnapshot(host.id);
+  const snapshot = useSnapshot();
   const display = useDisplay(host.id);
   return (
     <View>

@@ -42,8 +42,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(quotaWatch, (_input, { push }) =>
     watchSnapshot(
       dataDir,
-      () => readSnapshot({ dataDir, paseoHome, env: process.env }),
+      async () => readSnapshot({ dataDir, paseoHome, env: process.env, showEmail: (await readDisplay()).showEmail }),
       (snapshot) => void push(snapshot),
+      (listener) => settings.subscribe(listener),
     ),
   );
 

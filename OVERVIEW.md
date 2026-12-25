@@ -8,10 +8,16 @@ It never reads your login token, never sends requests to Anthropic, and never st
 
 ## Setup
 
-1. Open the plugin's settings. If Paseo's built-in Claude source is on, select **Turn off**. The built-in source reads your Claude login and queries Anthropic whenever Usage is on in Paseo. The button adds `--setting-sources` to the host's Claude command, which makes the built-in source skip your login. An Anthropic login inside Pi is separate and is not affected.
+1. Open the plugin's settings. If Paseo's built-in Claude source is on, select **Turn off**. The built-in source reads your Claude login and queries Anthropic whenever Usage is on in Paseo. The button adds `--setting-sources` to the host's Claude command, which makes the built-in source skip your login. If you also signed in to a Claude subscription inside Pi with `/login`, the built-in source can still use that login; the button does not cover it. Pi with an API key is not affected.
 2. Reopen running Claude sessions. Only sessions opened after the install are collected.
 
 Requires Paseo 0.22.4 or later and Claude Code signed in to a Claude account, on a macOS or Linux host. On Windows, sessions start normally but nothing is collected.
+
+When a limit is used up, the sidebar shows the time left until it resets instead of the percentage.
+
+## Several hosts
+
+Install version 0.0.2 or later on each host. When hosts are signed in to the same Claude account, the sidebar shows the newest reading of each limit from all the hosts your app is connected to. The comparison happens in the app, and hosts send each other nothing. A host with no Claude login shows the accounts of your other hosts.
 
 ## Settings
 

@@ -210,11 +210,12 @@ function readWindows(unified) {
   const windows = {};
   const now = Date.now();
   for (const name of WINDOWS) {
-    const { utilization, resetsAt } = unified?.[name] ?? {};
+    const { utilization, resetsAt, status } = unified?.[name] ?? {};
     if (!Number.isFinite(utilization) || utilization < 0 || !Number.isFinite(resetsAt)) continue;
     if (resetsAt * 1000 <= now) continue;
     windows[name] = {
-      usedPct: Math.round(utilization * 1000) / 10,
+      // Claude can refuse a reply just short of 100%, so its verdict counts over the number.
+      usedPct: Math.max(status === "rejected" ? 100 : 0, Math.round(utilization * 1000) / 10),
       resetsAt: new Date(resetsAt * 1000).toISOString(),
       observedAt: new Date(now).toISOString(),
     };

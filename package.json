@@ -1,6 +1,6 @@
 {
   "name": "paseo-claude-quota",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "private": true,
   "description": "Shows your Claude session and weekly limits in Paseo's sidebar, collected from normal sessions without querying Anthropic.",
   "type": "module",

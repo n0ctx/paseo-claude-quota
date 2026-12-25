@@ -71,6 +71,13 @@ test("saves both windows for the signed-in account", async () => {
   assert.equal(account?.label, "a@example.invalid");
 });
 
+test("a limit that refuses a reply counts as used up", async () => {
+  const s = setup();
+  const refused = { utilization: 0.994, resetsAt: RESET, status: "rejected" };
+  run(s, init("a@example.invalid") + event({ five_hour: refused, seven_day: { ...refused, status: "allowed_warning" } }));
+  assert.deepEqual(await percentages(s), [100, 99.4]);
+});
+
 test("the newest reading wins even when it is lower, and an omitted window is kept", async () => {
   const s = setup();
   run(s, init("a@example.invalid") + both(0.9, 0.5) + event({ five_hour: { utilization: 0.02, resetsAt: RESET } }));

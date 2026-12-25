@@ -43,6 +43,15 @@ export function formatDuration(ms: number, { t }: Language): string {
     .join(" ");
 }
 
+/** Short units in every language, like the sidebar's "5h". */
+const compact: Language = { locale: "en", t: (key, values) => `${values?.value}${key.charAt("duration.".length)}` };
+
+/** The sidebar's number: the share, or once a limit is used up, the time until it resets. */
+export function formatRowValue(usedPct: number | null, resetsAt: string | null, now: number, measure: "used" | "left"): string {
+  const wait = Date.parse(resetsAt ?? "") - now;
+  return usedPct !== null && usedPct >= 100 && wait > 0 ? formatDuration(wait, compact) : formatPct(usedPct, measure);
+}
+
 export function formatReset(resetsAt: string | null, now: number, language: Language): string {
   const at = Date.parse(resetsAt ?? "");
   if (!(at > now)) return language.t("hasReset");

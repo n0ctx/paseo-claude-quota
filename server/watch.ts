@@ -11,6 +11,8 @@ export function watchSnapshot(
   dataDir: string,
   read: () => Promise<Snapshot>,
   push: (snapshot: Snapshot) => void,
+  /** Calls back on changes outside the data directory. Returns the cleanup. */
+  onOtherChange: (listener: () => void) => () => void = () => () => {},
 ): () => void {
   const directory = path.join(dataDir, "accounts");
   let stopped = false;
@@ -28,22 +30,27 @@ export function watchSnapshot(
       console.error("Could not read saved Claude quota", error);
     }
   };
+  // One at a time, so a slow check cannot send an older state after a newer one.
+  let queue = Promise.resolve();
+  const schedule = () => void (queue = queue.then(check));
   let watcher: FSWatcher | undefined;
   try {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     watcher = watch(directory, () => {
       clearTimeout(settle);
-      settle = setTimeout(() => void check(), SETTLE_MS);
+      settle = setTimeout(schedule, SETTLE_MS);
     });
     watcher.on("error", (error) => console.error("Stopped watching saved Claude quota", error));
   } catch (error) {
     console.error("Could not watch saved Claude quota; checking every 30 seconds", error);
   }
-  const recheck = setInterval(() => void check(), RECHECK_MS);
-  void check();
+  const recheck = setInterval(schedule, RECHECK_MS);
+  const ignoreOther = onOtherChange(schedule);
+  schedule();
 
   return () => {
     stopped = true;
+    ignoreOther();
     clearTimeout(settle);
     clearInterval(recheck);
     watcher?.close();

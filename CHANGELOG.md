@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2
+
+- With several hosts on the same Claude account, the sidebar and settings show the newest reading of each limit from all connected hosts.
+- A host with no Claude login shows the readings of your other hosts instead of nothing.
+- When a limit is used up, the sidebar shows the time left until it resets.
+
 ## 0.0.1
 
 - Claude row in the sidebar with the 5-hour and weekly limits, and details on select.

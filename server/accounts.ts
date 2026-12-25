@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { hashAccountKey, isWrapperLaunch } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
-import type { AccountQuota, BuiltIn, QuotaWindow, Snapshot } from "../shared/snapshot.ts";
+import { collectedAt, type AccountQuota, type BuiltIn, type QuotaWindow, type Snapshot } from "../shared/snapshot.ts";
 
 const PRUNE_AFTER_MS = 30 * 86_400_000;
 const WINDOW_IDS = ["five_hour", "seven_day"] as const;
@@ -76,15 +76,14 @@ function toWindow(id: QuotaWindow["id"], saved: SavedAccount["windows"], now: nu
   const window = saved[id];
   if (!window) return [];
   const open = Date.parse(window.resetsAt) > now;
-  return [{ id, usedPct: open ? window.usedPct : null, resetsAt: open ? window.resetsAt : null }];
-}
-
-/** The oldest reading still on screen, so the time shown never overstates freshness. */
-function collectedAt(saved: SavedAccount["windows"], now: number): string | null {
-  const all = WINDOW_IDS.flatMap((id) => saved[id] ?? []);
-  const open = all.filter((window) => Date.parse(window.resetsAt) > now).map((w) => w.observedAt);
-  if (open.length > 0) return open.sort()[0] ?? null;
-  return all.map((window) => window.observedAt).sort().at(-1) ?? null;
+  return [
+    {
+      id,
+      usedPct: open ? window.usedPct : null,
+      resetsAt: open ? window.resetsAt : null,
+      observedAt: window.observedAt,
+    },
+  ];
 }
 
 export async function readAccount(
@@ -94,13 +93,14 @@ export async function readAccount(
 ): Promise<AccountQuota | null> {
   const parsed = savedAccountSchema.safeParse(await readJson(path.join(accountsDir(dataDir), `${key}.json`)));
   if (!parsed.success) return null;
-  const { label, plan, windows, unrecognizedAt } = parsed.data;
+  const { label, plan, unrecognizedAt } = parsed.data;
+  const windows = WINDOW_IDS.flatMap((id) => toWindow(id, parsed.data.windows, now));
   return {
     key,
     label,
     plan,
-    windows: WINDOW_IDS.flatMap((id) => toWindow(id, windows, now)),
-    collectedAt: collectedAt(windows, now),
+    windows,
+    collectedAt: collectedAt(windows),
     formatChanged: unrecognizedAt !== null,
     signedIn: false,
   };
@@ -208,6 +208,7 @@ export async function readSnapshot(input: {
   dataDir: string;
   paseoHome: string;
   env: Record<string, string | undefined>;
+  showEmail: boolean;
 }): Promise<Snapshot> {
   const config = await readPaseoConfig(input.paseoHome);
   const signedIn = await readSignedInAccount({ ...input.env, ...config?.agents?.providers?.claude?.env });
@@ -215,5 +216,6 @@ export async function readSnapshot(input: {
     accounts: await listAccounts(input.dataDir, signedIn),
     builtIn: builtInState(config, input.env),
     collects: process.platform !== "win32",
+    showEmail: input.showEmail,
   };
 }

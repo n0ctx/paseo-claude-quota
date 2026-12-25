@@ -1,6 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { messages } from "./client/messages.ts";
 import { createQuotaRow } from "./client/quota.tsx";
+import { watchReadings } from "./client/readings.ts";
 import { SettingsScreen } from "./client/settings.tsx";
 
 const SETTINGS_ID = "display";
@@ -17,5 +18,5 @@ export default function contribute(client: PluginClientContext) {
     context: "global",
     onSelect: openSettings,
   });
-  return () => {};
+  return watchReadings(client);
 }

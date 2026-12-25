@@ -4,7 +4,7 @@
 
 A [Paseo](https://paseo.sh) plugin that shows Claude quota collected from your normal sessions. It never reads your login token, calls Anthropic, or starts Claude to get a reading. The interface comes in English and Simplified Chinese, except the card in Paseo's Usage view, which is in English.
 
-- **Sidebar:** a Claude row with the 5-hour and weekly limits. Select it for reset times and the age of the reading. It works even when Usage is turned off in Paseo.
+- **Sidebar:** a Claude row with the 5-hour and weekly limits. Once a limit is used up, its percentage becomes the time left until it resets. Select the row for reset times and the age of the reading. It works even when Usage is turned off in Paseo.
 - **Usage:** a Claude card in Paseo's own Usage view, when Usage is turned on.
 - **Settings:** choose which limits the sidebar shows, whether percentages mean used or left, when a reading counts as old, and whether to show the account email.
 
@@ -36,14 +36,14 @@ Requires macOS or Linux and Paseo 0.22.4 or later.
 
 Paseo has no switch for its built-in source, but the source skips the local login when the Claude command contains `--setting-sources`. The button adds that flag to `agents.providers.claude.command` in Paseo's config. Paseo already passes the same flag and value to Claude, so Claude loads the same settings as before.
 
-The button covers the Claude provider and any provider that extends it with its own command. Two cases need another fix: while the Claude provider is disabled, only turning off Usage stops the built-in source, and an Anthropic login inside Pi is read separately.
+The button covers the Claude provider and any provider that extends it with its own command. Two cases need another fix: while the Claude provider is disabled, only turning off Usage stops the built-in source, and if you signed in to a Claude subscription inside Pi with `/login`, Paseo reads that login from Pi's own `auth.json`. Pi with an API key is not affected.
 
 ## What to expect
 
-- The row says there is no data until Claude's first reply in a new or reopened session.
+- The row says there is no data until Claude's first reply in a new or reopened session, unless another connected host already has a reading.
 - Readings over an hour old are dimmed. You can change the time in settings. After a window resets, it shows "—" until the next reply, because another device may already have used the new window.
 - After you switch Claude accounts, sessions that were already open stop contributing until you reopen them. This keeps one account's numbers from appearing under another.
-- Each Paseo host shows its own last reading. Nothing is synced.
+- With several Paseo hosts, install version 0.0.2 or later on each one. The sidebar compares all of them and shows the newest reading of each limit, for hosts signed in to the same Claude account. The comparison happens in the app: hosts send each other nothing. A host that goes offline usually still counts with its last reading until you restart the app. On a host with no Claude login, the sidebar shows the accounts of your other hosts, without the email if you turned it off on any connected host that has the account and runs 0.0.2 or later. The card in Paseo's Usage view still shows each host's own reading.
 - In Paseo's Usage card, "Updated" is when the file was read. "Last collected" is the age that matters.
 - Not included: per-model weekly limits, extra-usage balance, Claude in a terminal, custom providers based on Claude, and Windows.
 

@@ -7,6 +7,7 @@ import { STALE_AFTER_MS, type Display } from "../shared/settings.ts";
 import type { AccountQuota, QuotaWindow } from "../shared/snapshot.ts";
 import { formatCollected, formatPct, formatReset, isStale, shownPct, toneFor } from "./format.ts";
 import { useMessages } from "./messages.ts";
+import type { MergedSnapshot } from "./newest.ts";
 import { usedNow } from "./state.ts";
 
 export type Theme = PluginHostProps["theme"];
@@ -81,11 +82,26 @@ function WindowSection({
   );
 }
 
-export function Notice({ text, theme, children }: { text: string; theme: Theme; children?: ReactNode }) {
+export function Notice({
+  text,
+  theme,
+  icon = "TriangleAlert",
+  children,
+}: {
+  text: string;
+  theme: Theme;
+  /** "Info" is for a note that needs no action. */
+  icon?: "TriangleAlert" | "Info";
+  children?: ReactNode;
+}) {
   return (
     <View style={{ flexDirection: "row", gap: 8 }}>
       <View style={{ paddingTop: 2 }}>
-        <Icon name="TriangleAlert" size={14} color={theme.colors.statusWarning} />
+        <Icon
+          name={icon}
+          size={14}
+          color={icon === "Info" ? theme.colors.foregroundMuted : theme.colors.statusWarning}
+        />
       </View>
       <View style={{ flex: 1, gap: 6 }}>
         <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.sm ?? 13 }}>{text}</Text>
@@ -93,6 +109,12 @@ export function Notice({ text, theme, children }: { text: string; theme: Theme; 
       </View>
     </View>
   );
+}
+
+/** Why the numbers may not be this host's own, if anything needs saying. */
+export function hostNote({ borrowed, collects }: MergedSnapshot): "otherHosts" | "windowsHost" | null {
+  if (borrowed) return "otherHosts";
+  return collects ? null : "windowsHost";
 }
 
 /** One account's limits, in the sidebar popover and on the settings screen. */
@@ -126,7 +148,7 @@ export function AccountSection({
           </Text>
           {action}
         </View>
-        {display.showEmail ? (
+        {display.showEmail && account.label ? (
           <Text numberOfLines={1} style={{ color: foregroundMuted, fontSize: sm }}>
             {account.label}
           </Text>
