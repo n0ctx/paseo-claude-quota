@@ -1,0 +1,76 @@
+# Claude Quota
+
+![The Claude row in Paseo's sidebar, with both limits open beside it](assets/en/1-sidebar.png)
+
+A [Paseo](https://paseo.sh) plugin that shows Claude quota collected from your normal sessions. It never reads your login token, calls Anthropic, or starts Claude to get a reading. The interface comes in English and Simplified Chinese, except the card in Paseo's Usage view, which is in English.
+
+- **Sidebar:** a Claude row with the 5-hour and weekly limits. Select it for reset times and the age of the reading. It works even when Usage is turned off in Paseo.
+- **Usage:** a Claude card in Paseo's own Usage view, when Usage is turned on.
+- **Settings:** choose which limits the sidebar shows, whether percentages mean used or left, when a reading counts as old, and whether to show the account email.
+
+## Why
+
+Paseo's built-in Claude usage source reads Claude Code's OAuth token and uses it to query Anthropic's usage API. Anthropic's [Claude Code terms](https://code.claude.com/docs/en/legal-and-compliance) say third-party developers may not collect, store, or intermediate Claude.ai credentials, so I would rather not have another tool use mine.
+
+Claude Code already reports quota in its own output whenever it changes. This plugin just picks that up. It never touches the token and sends no extra requests.
+
+The trade-off is freshness. Numbers update when Claude replies in Paseo, so they can be out of date while you are idle or using Claude elsewhere.
+
+## Data it reads and saves
+
+The plugin reads these files on the host where Claude runs:
+
+- Claude Code's `.claude.json`, for the account ID, organization and email, so one account's numbers do not appear under another.
+- The `env` section of Claude Code's user and project settings, to skip sessions that use an API key or another provider. The plugin checks the same settings in the session's environment variables. Keys and tokens there are only checked for being set. They are never used, saved or sent.
+- Paseo's `config.json`, for the Usage switch and the Claude providers' commands and environment, to tell whether the built-in Claude source is on.
+
+It saves the email, plan name, percentages and reset times on that host, in a file only your user can read. Your connected Paseo apps receive them from the host. Nothing is sent anywhere else. While Usage is on, anyone with read access to the host sees the email on the Claude card, unless you turn off **Show account email**.
+
+## Install
+
+Requires macOS or Linux and Paseo 0.22.4 or later.
+
+1. **Install the plugin** with `paseo plugin add git:n0ctx/paseo-claude-quota`. The app asks once per device whether to allow it.
+2. **Turn off Paseo's built-in Claude source.** Open Settings → Plugins → Claude Quota and select **Turn off**. Otherwise Paseo still reads your login and queries Anthropic whenever Usage is on.
+3. **Reopen running Claude sessions.** Only sessions opened after the install are collected.
+
+Paseo has no switch for its built-in source, but the source skips the local login when the Claude command contains `--setting-sources`. The button adds that flag to `agents.providers.claude.command` in Paseo's config. Paseo already passes the same flag and value to Claude, so Claude loads the same settings as before.
+
+The button covers the Claude provider and any provider that extends it with its own command. Two cases need another fix: while the Claude provider is disabled, only turning off Usage stops the built-in source, and an Anthropic login inside Pi is read separately.
+
+## What to expect
+
+- The row says there is no data until Claude's first reply in a new or reopened session.
+- Readings over an hour old are dimmed. You can change the time in settings. After a window resets, it shows "—" until the next reply, because another device may already have used the new window.
+- After you switch Claude accounts, sessions that were already open stop contributing until you reopen them. This keeps one account's numbers from appearing under another.
+- Each Paseo host shows its own last reading. Nothing is synced.
+- In Paseo's Usage card, "Updated" is when the file was read. "Last collected" is the age that matters.
+- Not included: per-model weekly limits, extra-usage balance, Claude in a terminal, custom providers based on Claude, and Windows.
+
+## After updating Paseo or Claude Code
+
+1. With Usage on, run `paseo usage ls`. A second Claude entry with source `claude` means the built-in source is active again.
+2. After one Claude reply, check that "Collected" in the sidebar row is recent.
+
+## Turn it off
+
+- **Disable:** `paseo plugin disable claude-quota`. New sessions start without the relay.
+- **Uninstall:** `paseo plugin remove claude-quota`, then delete `~/.paseo/plugin-data/claude-quota` once no Claude session is running. To remove only the saved numbers, use **Delete** in the plugin's settings first.
+- **Bring back the built-in source:** in `~/.paseo/config.json`, remove `--setting-sources=user,project,local` from `agents.providers.claude.command`. If only `claude` is left there, remove `command` too. Credential reads and API calls then start again whenever Usage is on.
+
+## Develop
+
+```sh
+npm install
+npm run typecheck
+npm test
+paseo plugin reload claude-quota
+```
+
+After editing `server/relay.mjs`, run `npm run build:relay`. Paseo evaluates plugin code from memory, so the relay is embedded as text and written to the plugin's data directory at run time.
+
+The listing images are rendered from [`artwork/art.html`](artwork/art.html), using captures of the plugin with sample data. [`artwork/render.js`](artwork/render.js) says how.
+
+## License
+
+[MIT](LICENSE). The Claude icon file comes from [Paseo](https://github.com/getpaseo/paseo) (Apache-2.0), and the font in `artwork/` has its own [license](artwork/fonts/OFL.txt). Claude is a trademark of Anthropic. This plugin is not affiliated with Anthropic.

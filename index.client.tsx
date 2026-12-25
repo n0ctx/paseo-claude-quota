@@ -1,0 +1,21 @@
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { messages } from "./client/messages.ts";
+import { createQuotaRow } from "./client/quota.tsx";
+import { SettingsScreen } from "./client/settings.tsx";
+
+const SETTINGS_ID = "display";
+
+export default function contribute(client: PluginClientContext) {
+  const title = messages.message("title");
+  const openSettings = () => client.openSettings(SETTINGS_ID);
+  client.addSettingsScreen({ id: SETTINGS_ID, title, icon: "SlidersHorizontal", Component: SettingsScreen });
+  client.addSidebarHeaderItem({ id: "quota", title, Component: createQuotaRow(openSettings) });
+  client.addCommandCenterItem({
+    id: "settings",
+    title: messages.message("openSettings"),
+    icon: "SlidersHorizontal",
+    context: "global",
+    onSelect: openSettings,
+  });
+  return () => {};
+}

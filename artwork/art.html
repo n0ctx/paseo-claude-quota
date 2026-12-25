@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Familjen; font-weight: 400 700; src: url(fonts/familjen-grotesk-latin.woff2) format("woff2"); }
+:root { --ink: #16201a; --paper: #f3efe4; --green: #6cc08b; --amber: #eeb04a; }
+* { box-sizing: border-box; margin: 0; }
+body { width: 1920px; height: 1080px; overflow: hidden; font: 700 40px/1.2 Familjen, "PingFang SC", sans-serif; color: var(--ink); }
+.art { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: var(--paper); }
+/* The canvas is a meter, filled to the number on it. */
+.level { position: absolute; inset: 0 auto 0 0; }
+.brand { position: absolute; left: 150px; top: 84px; display: flex; align-items: center; gap: 18px; font-size: 34px; }
+.brand svg { width: 60px; height: 60px; padding: 4px; border-radius: 17px; background: var(--ink); }
+.number { position: absolute; font-size: 510px; line-height: .74; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+h1 { position: absolute; font-size: 92px; line-height: 1.04; letter-spacing: -.02em; text-wrap: balance; }
+:lang(zh-CN) h1 { font-size: 82px; line-height: 1.2; letter-spacing: 0; font-weight: 600; }
+p { position: absolute; font-weight: 500; font-size: 38px; line-height: 1.35; }
+.shot { position: absolute; background-repeat: no-repeat; border-radius: 22px; box-shadow: 0 30px 70px rgb(22 32 26 / .28), 0 4px 12px rgb(22 32 26 / .16); }
+.dark { background: var(--ink); color: var(--paper); }
+.steps { position: absolute; left: 150px; right: 150px; top: 680px; display: grid; grid-template-columns: repeat(3, 1fr); }
+.steps div { padding: 0 50px 0 0; font-size: 42px; line-height: 1.25; }
+.steps small { display: block; margin-top: 14px; font-weight: 400; font-size: 31px; line-height: 1.4; color: #b9c7bd; }
+.line { position: absolute; left: 0; top: 580px; width: 1920px; height: 26px; background: #2c3a31; }
+.line i { position: absolute; inset: 0 auto 0 0; width: 100%; background: var(--green); }
+.line b { position: absolute; top: -17px; width: 60px; height: 60px; border-radius: 50%; background: var(--paper); border: 16px solid var(--ink); outline: 8px solid var(--green); }
+</style>
+<body></body>
+<script>
+const q = new URLSearchParams(location.search), n = q.get("n"), lang = q.get("lang") ?? "en";
+document.documentElement.lang = lang;
+const zh = lang === "zh-CN";
+const text = zh ? {
+  cover: "Claude 额度，<br>一眼看到。",
+  detail: "两个额度，<br>各自何时重置。",
+  how: "不读登录凭证，不多发请求。",
+  steps: [["你照常使用 Claude", "在 Paseo 里开会话，和平时一样。"], ["Claude Code 报告额度", "额度变化时写进会话输出。"], ["插件把数字显示在侧栏", "数字只保存在你的主机上。"]],
+  set: "已用还是剩余，<br>由你决定。",
+} : {
+  cover: "Your Claude quota,<br>always in view.",
+  detail: "Both limits, and<br>when they reset.",
+  how: "Never reads your login token. Sends no extra requests.",
+  steps: [["You use Claude as usual", "Open sessions in Paseo as you always do."], ["Claude reports quota", "Claude Code prints new numbers in the session when they change."], ["The sidebar shows it", "The numbers are saved only on your host."]],
+  set: "Used or left.<br>One limit or both.",
+};
+const mark = (size = 512) => `<svg viewBox="0 0 512 512" width="${size}" height="${size}"><defs><clipPath id="t"><rect width="512" height="512" rx="116"/></clipPath></defs>
+<g clip-path="url(#t)"><rect width="512" height="512" fill="#f3efe4"/><rect width="302" height="512" fill="#6cc08b"/></g>
+<circle cx="250" cy="250" r="118" fill="none" stroke="#16201a" stroke-width="58"/><path d="M286 286 L388 388" stroke="#16201a" stroke-width="58" stroke-linecap="round"/></svg>`;
+const brand = `<div class="brand">${mark(52)}Claude Quota</div>`;
+// A crop of a capture: x, y, width and height in the app's own pixels, drawn at `scale`.
+const shot = (file, [x, y, w, h], full, scale, pos) =>
+  `<div class="shot" style="${pos};width:${w * scale}px;height:${h * scale}px;background-image:url(captures/${file}-${lang}.png);background-size:${full * scale}px auto;background-position:${-x * scale}px ${-y * scale}px"></div>`;
+const level = (pct, color) => `<div class="level" style="width:${pct}%;background:var(--${color})"></div>`;
+const art = {
+  icon: () => mark(),
+  1: () => `<div class="art">${level(41, "green")}${brand}
+    <div class="number" style="left:132px;top:200px">41%</div>
+    <h1 style="left:150px;bottom:130px">${text.cover}</h1>
+    ${shot("lo", [0, 0, 640, 283], 640, 1.32, "right:125px;bottom:84px")}</div>`,
+  2: () => `<div class="art">${level(78, "amber")}${brand}
+    <h1 style="left:150px;top:400px">${text.detail}</h1>
+    ${shot("hi", [0, 0, 302, 243], 302, 2.9, "right:130px;top:188px")}</div>`,
+  3: () => `<div class="art dark">${brand}
+    <h1 style="left:150px;top:${zh ? 330 : 255}px;max-width:1500px">${text.how}</h1>
+    <div class="line"><i></i>${[150, 690, 1230].map((x) => `<b style="left:${x}px"></b>`).join("")}</div>
+    <div class="steps">${text.steps.map(([a, b]) => `<div>${a}<small>${b}</small></div>`).join("")}</div></div>`,
+  4: () => `<div class="art">${level(59, "green")}${brand}
+    <h1 style="left:150px;top:400px">${text.set}</h1>
+    ${shot("set", [0, 0, 572, zh ? 610 : 632], 572, 1.42, "right:130px;top:92px")}</div>`,
+};
+document.body.innerHTML = art[n]();
+if (n === "icon") document.body.style.cssText = "width:512px;height:512px;background:none";
+</script>

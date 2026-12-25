@@ -1,0 +1,63 @@
+export type Tone = "ok" | "warning" | "danger";
+type FormatKey =
+  | "duration.days"
+  | "duration.hours"
+  | "duration.minutes"
+  | "resetsIn"
+  | "hasReset"
+  | "collectedNow"
+  | "collectedAgo";
+export interface Language {
+  locale: string;
+  t(key: FormatKey, values?: Record<string, string | number>): string;
+}
+
+/** Same thresholds as Paseo's own usage bars. */
+export function toneFor(usedPct: number): Tone {
+  if (usedPct > 90) return "danger";
+  return usedPct >= 70 ? "warning" : "ok";
+}
+
+/** The share to show, rounded so that used and left always add up to 100. */
+export function shownPct(usedPct: number, measure: "used" | "left"): number {
+  const used = Math.round(usedPct);
+  return measure === "used" ? used : Math.max(0, 100 - used);
+}
+
+export function formatPct(usedPct: number | null, measure: "used" | "left" = "used"): string {
+  return usedPct === null ? "—" : `${shownPct(usedPct, measure)}%`;
+}
+
+/** Two units at most: "3d 11h", "1h 58m", "12m". */
+export function formatDuration(ms: number, { t }: Language): string {
+  const total = Math.max(1, Math.floor(ms / 60_000));
+  const days = Math.floor(total / 1440);
+  const hours = Math.floor((total % 1440) / 60);
+  const minutes = days > 0 ? 0 : total % 60;
+  return [
+    days > 0 && t("duration.days", { value: days }),
+    hours > 0 && t("duration.hours", { value: hours }),
+    minutes > 0 && t("duration.minutes", { value: minutes }),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function formatReset(resetsAt: string | null, now: number, language: Language): string {
+  const at = Date.parse(resetsAt ?? "");
+  if (!(at > now)) return language.t("hasReset");
+  const time = new Date(at);
+  const clock = time.toLocaleTimeString(language.locale, { hour: "numeric", minute: "2-digit" });
+  const sameDay = time.toDateString() === new Date(now).toDateString();
+  const day = sameDay ? "" : `${time.toLocaleDateString(language.locale, { weekday: "short" })} `;
+  return language.t("resetsIn", { duration: formatDuration(at - now, language), time: day + clock });
+}
+
+export function formatCollected(collectedAt: string, now: number, language: Language): string {
+  const age = now - Date.parse(collectedAt);
+  if (age < 60_000) return language.t("collectedNow");
+  return language.t("collectedAgo", { duration: formatDuration(age, language) });
+}
+
+export const isStale = (collectedAt: string | null, now: number, staleAfterMs: number): boolean =>
+  collectedAt !== null && now - Date.parse(collectedAt) > staleAfterMs;

@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.0.1
+
+- Claude row in the sidebar with the 5-hour and weekly limits, and details on select.
+- Claude card in Paseo's Usage view.
+- Settings for the limits shown, used or left, the age that counts as old, and the account email.
+- One-step switch to turn off Paseo's built-in Claude source.
+- English and Simplified Chinese.
