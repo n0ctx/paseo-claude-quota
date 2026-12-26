@@ -25,7 +25,6 @@ export default {
   },
   limitReached: "{{time}} 触达了限额。那次回复没有给出百分比。",
   otherHosts: "这台主机没有自己的 {{name}} 数据。这些数字来自其他已连接的主机。",
-  windowsHost: "这台主机运行 Windows，暂不支持采集 Claude 额度。",
   pace: {
     under: "比匀速少用 {{value}} 个百分点",
     over: "比匀速多用 {{value}} 个百分点",

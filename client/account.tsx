@@ -177,7 +177,6 @@ export function SectionNote({ section, snapshot, theme }: { section: Section; sn
   if (section.borrowed) {
     return <Notice theme={theme} text={t("otherHosts", { name: SUBSCRIPTION_NAMES[section.subscription] })} icon="Info" />;
   }
-  if (section.subscription === "claude" && !snapshot.wraps) return <Notice theme={theme} text={t("windowsHost")} />;
   return null;
 }
 
