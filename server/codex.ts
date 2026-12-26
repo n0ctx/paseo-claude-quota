@@ -51,6 +51,8 @@ interface Session {
   offset: number;
   /** False in a fork until its own part starts. What comes before was copied from the parent. */
   own: boolean;
+  /** Refused before any numbers, after which people switch to another account. */
+  refused: boolean;
   /** When numbers of another account than the one that created the session came in. Null if the last ones fit. */
   movedAt: string | null;
   /** The last numbers of each limit in this file. */
@@ -62,12 +64,18 @@ interface Observation {
   at: string;
   plan: string | null;
   windows: { window: SavedWindow; repeated: boolean }[];
-  /** The session's first numbers. They come right after the account in the file created it. */
+  /** The session's first numbers, so most likely those of the account that created it. */
   first: boolean;
   limitReached: boolean;
   unreadable: boolean;
   /** Lists every limit of the plan, so one that is missing is gone. */
   complete: boolean;
+}
+
+/** Times in milliseconds, or Infinity for never. `nextAt` is the first one after the session itself. */
+interface Others {
+  firstAt: number;
+  nextAt: number;
 }
 
 interface Known {
@@ -107,11 +115,10 @@ export class CodexQuota {
     await this.enqueue(() => this.read(this.recent));
   }
 
-  /** Forgets everything up to `at`, and does not read it again. */
+  /** Hides everything up to `at`. It still counts for telling accounts apart, as it does after a restart. */
   async ignore(at: number): Promise<void> {
     await this.enqueue(async () => {
       this.ignoreBefore = Math.max(this.ignoreBefore, at);
-      this.known.clear();
       this.notify();
     });
   }
@@ -122,18 +129,27 @@ export class CodexQuota {
   }
 
   readings(): Reading[] {
-    return [...this.known].map(([key, { plan, windows, completeAt, limitReached, formatChanged }]) => ({
-      subscription: "chatgpt",
-      harness: "codex",
-      key: key || null,
-      label: "",
-      plan: chatgptPlan(plan),
-      windows: [...windows.values()],
-      completeAt,
-      limitReached,
-      formatChanged,
-      signedIn: false,
-    }));
+    const isShown = (at: string) => Date.parse(at) > this.ignoreBefore;
+    return [...this.known].flatMap(([key, known]): Reading[] => {
+      const windows = [...known.windows.values()].filter(({ observedAt }) => isShown(observedAt));
+      const limitReached = known.limitReached && isShown(known.limitReached.at) ? known.limitReached : null;
+      const formatChanged = known.formatChanged && isShown(known.formatAt);
+      if (windows.length === 0 && !limitReached && !formatChanged) return [];
+      return [
+        {
+          subscription: "chatgpt",
+          harness: "codex",
+          key: key || null,
+          label: "",
+          plan: chatgptPlan(known.plan),
+          windows,
+          completeAt: known.completeAt,
+          limitReached,
+          formatChanged,
+          signedIn: false,
+        },
+      ];
+    });
   }
 
   /**
@@ -162,16 +178,17 @@ export class CodexQuota {
     const observations: Observation[] = [];
     for (const { file, home } of files) {
       try {
-        observations.push(...(await this.readFile(file, home)));
+        // Not spread into one call: a long session has more of them than a call can take.
+        for (const observation of await this.readFile(file, home)) observations.push(observation);
       } catch (error) {
         // Codex may have moved the file to its archive. A path would name the user, so leave it out.
         if (!isMissing(error)) console.error("Could not read a Codex session file", (error as Error).name);
       }
     }
     observations.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-    let changed = false;
-    for (const observation of observations) changed = this.apply(observation) || changed;
-    if (changed) this.notify();
+    const others = new Map([...new Set(observations.map(({ session }) => session))].map((session) => [session, this.othersOf(session)]));
+    for (const observation of observations) this.apply(observation, others.get(observation.session)!);
+    if (observations.length > 0) this.notify();
   }
 
   private async readFile(file: string, home: string): Promise<Observation[]> {
@@ -194,15 +211,16 @@ export class CodexQuota {
     // From the start, because only the earlier numbers show whether the last ones are of the same account.
     current.offset = await readLines(file, current.offset, size, (line) => {
       const observation = readLine(line, current);
-      if (observation) observations.push(observation);
+      if (!observation) return;
+      if (repeats(observations.at(-1), observation)) observations.pop();
+      observations.push(observation);
     });
     return observations;
   }
 
-  private apply(observation: Observation): boolean {
+  private apply(observation: Observation, others: Others): void {
     const { at, plan, windows, limitReached, unreadable, complete } = observation;
-    if (Date.parse(at) <= this.ignoreBefore) return false;
-    const key = this.accountOf(observation) ?? "";
+    const key = this.accountOf(observation, others) ?? "";
     // Numbers of two unknown accounts must not add up to one.
     if (!key && isOther(this.known.get(key), observation)) this.known.delete(key);
     const known: Known = this.known.get(key) ?? {
@@ -223,7 +241,7 @@ export class CodexQuota {
       if (saved && Date.parse(saved.observedAt) >= Date.parse(at)) continue;
       // Codex can write its last numbers again without asking. Another session may know better.
       const newer = saved && (!sameReset(saved.resetsAt, window.resetsAt) || saved.usedPct > window.usedPct);
-      if (repeated && newer) {
+      if ((repeated && newer) || (saved && isLate(saved, window, at))) {
         current = false;
         continue;
       }
@@ -235,7 +253,6 @@ export class CodexQuota {
     if ((windows.length > 0 || unreadable) && at >= known.formatAt) {
       Object.assign(known, { formatChanged: unreadable, formatAt: at });
     }
-    return true;
   }
 
   /**
@@ -243,45 +260,68 @@ export class CodexQuota {
    * account that created the session, also after another one resumes it. So the numbers have to fit
    * what is known about that account.
    */
-  private accountOf(observation: Observation): string | null {
+  private accountOf(observation: Observation, others: Others): string | null {
     const { session, at, first } = observation;
-    const { home, meta } = session;
-    if (!meta?.account) return null;
-    const known = this.known.get(meta.account);
-    const others = [...this.sessions.values()].flatMap(({ home: at, meta: other }) =>
-      at === home && other?.account && other.account !== meta.account ? [other.createdAt] : [],
-    );
+    if (!session.meta?.account) return null;
     const time = Date.parse(at);
-    if (first || fits(known, observation)) session.movedAt = null;
-    // A period that ends ahead of time can be a gift from OpenAI. With several accounts in use it
-    // can as well be one of the others.
-    else if (isOther(known, observation) || (others.some((createdAt) => createdAt <= time) && differs(known, observation))) {
-      session.movedAt = at;
-    }
     // Once another account has created a session, an older one may run on either.
-    const shared = others.some((createdAt) => createdAt > meta.createdAt && createdAt <= time);
-    return shared || session.movedAt ? null : meta.account;
+    if (others.nextAt <= time) {
+      session.movedAt = null;
+      return null;
+    }
+    const known = this.known.get(session.meta.account);
+    if (fits(known, observation)) session.movedAt = null;
+    else if (isOther(known, observation)) session.movedAt = at;
+    else if (first) session.movedAt = null;
+    // OpenAI can end a period ahead of time. With several accounts in use, it can as well be another one.
+    else if (others.firstAt <= time && differs(known, observation)) session.movedAt = at;
+    return session.movedAt ? null : session.meta.account;
+  }
+
+  /** When other accounts created sessions in the same home. */
+  private othersOf({ home, meta }: Session): Others {
+    const others: Others = { firstAt: Infinity, nextAt: Infinity };
+    if (!meta?.account) return others;
+    for (const { home: otherHome, meta: other } of this.sessions.values()) {
+      if (otherHome !== home || !other?.account || other.account === meta.account) continue;
+      others.firstAt = Math.min(others.firstAt, other.createdAt);
+      if (other.createdAt > meta.createdAt) others.nextAt = Math.min(others.nextAt, other.createdAt);
+    }
+    return others;
   }
 }
+
+/** Whether it is from the period before the known one, which another session has just seen end. */
+const isLate = (saved: SavedWindow, window: SavedWindow, at: string) =>
+  saved.replaced !== null &&
+  sameReset(window.resetsAt, saved.replaced.resetsAt) &&
+  Date.parse(at) - Date.parse(saved.since ?? saved.observedAt) < LATE_BY_MS;
 
 /** Each limit in the observation that is news, with what was known about it before. */
 const changes = (known: Known | undefined, { at, windows }: Observation) =>
   windows.flatMap(({ window, repeated }) => {
     const saved = known?.windows.get(window.id);
-    return saved && !repeated && Date.parse(at) > Date.parse(saved.observedAt) ? [{ window, saved }] : [];
+    const isNews = saved && !repeated && Date.parse(at) > Date.parse(saved.observedAt) && !isLate(saved, window, at);
+    return isNews ? [{ window, saved }] : [];
   });
 
-/** Whether a limit in use ends when the known one does. Two accounts do not share that minute. */
+/** Whether a limit in use ends when a known one does. Two accounts do not share that minute. */
 const fits = (known: Known | undefined, observation: Observation) =>
   changes(known, observation).some(
-    ({ window, saved }) => window.usedPct > 0 && saved.usedPct > 0 && sameReset(window.resetsAt, saved.resetsAt),
+    ({ window, saved }) =>
+      window.usedPct > 0 &&
+      ((saved.usedPct > 0 && sameReset(window.resetsAt, saved.resetsAt)) ||
+        (saved.replaced !== null && sameReset(window.resetsAt, saved.replaced.resetsAt))),
   );
+
+const isOtherPeriod = (a: SavedWindow, b: SavedWindow) =>
+  Math.abs(Date.parse(a.resetsAt) - Date.parse(b.resetsAt)) > LATE_BY_MS;
 
 /** Whether a period had already begun while the account was still seen in another one. */
 const isOther = (known: Known | undefined, observation: Observation) =>
   !fits(known, observation) &&
   changes(known, observation).some(({ window, saved }) => {
-    if (window.durationSeconds === null || sameReset(window.resetsAt, saved.resetsAt)) return false;
+    if (window.durationSeconds === null || !isOtherPeriod(window, saved)) return false;
     const start = Date.parse(window.resetsAt) - window.durationSeconds * 1000;
     return start < Date.parse(saved.observedAt) - LATE_BY_MS;
   });
@@ -291,11 +331,22 @@ const differs = (known: Known | undefined, observation: Observation) =>
   Boolean(known?.plan && observation.plan && known.plan !== observation.plan) ||
   changes(known, observation).some(
     ({ window, saved }) =>
-      saved.usedPct > 0 && Date.parse(saved.resetsAt) > Date.parse(observation.at) && !sameReset(window.resetsAt, saved.resetsAt),
+      saved.usedPct > 0 && Date.parse(saved.resetsAt) > Date.parse(observation.at) && isOtherPeriod(window, saved),
   );
 
+/** Whether `next` adds nothing to `last` but its later time. */
+const repeats = (last: Observation | undefined, next: Observation) =>
+  last !== undefined &&
+  !last.limitReached &&
+  next.windows.length > 0 &&
+  next.windows.every(({ repeated }) => repeated) &&
+  last.windows.length === next.windows.length &&
+  last.windows.every(({ window, repeated }, index) => repeated && window.id === next.windows[index]?.window.id) &&
+  last.plan === next.plan &&
+  last.complete === next.complete;
+
 function startSession(home: string, line: Buffer): Session {
-  const session: Session = { home, meta: null, offset: 0, own: true, movedAt: null, last: new Map() };
+  const session: Session = { home, meta: null, offset: 0, own: true, refused: false, movedAt: null, last: new Map() };
   const parsed = metaSchema.safeParse(parse(line)?.payload);
   if (!parsed.success) return session;
   const { id, timestamp, model_provider: provider, creator_account_id: account, creator_user_id: user } = parsed.data;
@@ -333,7 +384,9 @@ function readLine(line: Buffer, session: Session): Observation | null {
   const base = { session, at: at.data, plan: null, windows: [], first: false, limitReached: false, unreadable: false, complete: false };
   if (payload.type === "task_complete") {
     const error = payload.error as { codex_error_info?: unknown } | null | undefined;
-    return error?.codex_error_info === "usage_limit_exceeded" ? { ...base, limitReached: true } : null;
+    if (error?.codex_error_info !== "usage_limit_exceeded") return null;
+    session.refused = true;
+    return { ...base, limitReached: true };
   }
   if (payload.type !== "token_count" || !payload.rate_limits) return null;
   return readLimits(payload.rate_limits, base);
@@ -346,7 +399,7 @@ function readLimits(value: unknown, base: Observation): Observation | null {
   const slots = [primary, secondary].filter((slot) => slot != null);
   // Null means "not reported", as in a refused request. It never clears a number.
   if (slots.length === 0) return null;
-  const first = base.session.last.size === 0;
+  const first = base.session.last.size === 0 && !base.session.refused;
   const windows = slots.flatMap((slot) => {
     const parsed = slotSchema.safeParse(slot);
     if (!parsed.success) return [];

@@ -110,35 +110,40 @@ test("stops when Pi is turned off, and replaces a damaged file", async () => {
   assert.equal((await other.reading())?.windows[0]?.usedPct, 8);
 });
 
-test("sessions that save at the same moment keep each other's numbers", async () => {
-  const pi = await load();
-  const file = path.join(pi.data, "pi-extension-test.mjs");
-  const start = Date.now() + 1500;
-  const names = Array.from({ length: 8 }, (_, i) => `m${i}`);
+/** Several Pi processes that each save five limits at the same moment. */
+async function saveTogether(data: string) {
   const session = `
     const [file, name, start, event] = process.argv.slice(1);
     const handlers = {};
     (await import(file)).default({ on: (type, handler) => (handlers[type] = handler) });
     await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
     for (let i = 0; i < 5; i++) handlers.provider_stream_event({ data: { ...JSON.parse(event), limit_name: name + "_" + i }, provider: "openai-codex" });`;
+  const start = String(Date.now() + 1500);
   await Promise.all(
-    names.map((name) => {
-      const args = ["--input-type=module", "-e", session, file, name, String(start), JSON.stringify(limits(7))];
+    Array.from({ length: 8 }, (_, i) => {
+      const args = ["--input-type=module", "-e", session, path.join(data, "pi-extension-test.mjs"), `m${i}`, start, JSON.stringify(limits(7))];
       return new Promise((resolve) => spawn(process.execPath, args, { stdio: "inherit" }).on("exit", resolve));
     }),
   );
+}
+
+test("sessions that save at the same moment keep each other's numbers", async () => {
+  const pi = await load();
+  await saveTogether(pi.data);
   assert.equal((await pi.reading())?.windows.length, 40);
-  assert.equal(existsSync(path.join(pi.data, "pi.lock")), false);
+  assert.deepEqual(readdirSync(pi.data).filter((name) => name.startsWith("pi.lock")), []);
 });
 
-test("a lock left by a killed Pi does not stop saving", async () => {
-  const pi = await load();
-  const lock = path.join(pi.data, "pi.lock");
-  writeFileSync(lock, "");
-  utimesSync(lock, new Date(), new Date(Date.now() - 5000));
-  await pi.stream(limits(7));
-  assert.equal((await pi.reading())?.windows[0]?.usedPct, 7);
-  assert.equal(existsSync(lock), false);
+test("a lock left by a killed Pi does not stop saving, or let two in", async () => {
+  for (const age of [5000, -3_600_000]) {
+    const pi = await load();
+    const lock = path.join(pi.data, "pi.lock");
+    writeFileSync(lock, "");
+    utimesSync(lock, new Date(), new Date(Date.now() - age));
+    await saveTogether(pi.data);
+    assert.equal((await pi.reading())?.windows.length, 40);
+    assert.deepEqual(readdirSync(pi.data).filter((name) => name.startsWith("pi.lock")), []);
+  }
 });
 
 test("never throws into Pi", async () => {

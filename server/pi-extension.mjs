@@ -98,22 +98,49 @@ async function locked(dataDir, work) {
   const lock = join(dataDir, "pi.lock");
   const giveUpAt = Date.now() + LOCK_WAIT_MS;
   let held = false;
-  // Without the lock it still saves: a lost number is rare, and better than none.
-  while (!held && Date.now() < giveUpAt) {
-    try {
-      await (await open(lock, "wx", 0o600)).close();
-      held = true;
-    } catch (error) {
-      if (error.code !== "EEXIST") break;
-      const info = await stat(lock).catch(() => null);
-      if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) await rm(lock, { force: true });
+  try {
+    while (!(held = await take(lock)) && Date.now() < giveUpAt) {
+      if (await isStale(lock)) await removeStale(lock);
       else await sleep(5 + Math.random() * 20);
     }
+  } catch {
+    // Without the lock it still saves: a lost number is rare, and better than none.
   }
   try {
     await work();
   } finally {
     if (held) await rm(lock, { force: true });
+  }
+}
+
+async function take(lock) {
+  try {
+    await (await open(lock, "wx", 0o600)).close();
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+}
+
+async function isStale(lock) {
+  const info = await stat(lock).catch(() => null);
+  // The clock can have been set back since, so an age below zero counts too.
+  return info !== null && Math.abs(Date.now() - info.mtimeMs) > LOCK_STALE_MS;
+}
+
+/** One Pi at a time here too, or the second would remove the new lock of the first. */
+async function removeStale(lock) {
+  const guard = `${lock}.stale`;
+  if (!(await take(guard))) {
+    if (await isStale(guard)) await rm(guard, { force: true });
+    else await sleep(5 + Math.random() * 20);
+    return;
+  }
+  try {
+    if (await isStale(lock)) await rm(lock, { force: true });
+  } finally {
+    await rm(guard, { force: true });
   }
 }
 

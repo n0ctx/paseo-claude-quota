@@ -16,6 +16,9 @@ const line = (second: number, type: string, payload: object) => `${JSON.stringif
 const meta = (second: number, change: object = {}) =>
   line(second, "session_meta", { id: "own", timestamp: at(second), model_provider: "openai", creator_account_id: "a", creator_user_id: "u", ...change });
 const slot = (used_percent: number, resets_at = RESET, window_minutes = 10_080) => ({ used_percent, window_minutes, resets_at });
+const WEEK = 7 * 86_400;
+/** A weekly limit whose period began this many seconds after the test's start. */
+const since = (second: number, used_percent: number) => slot(used_percent, Math.floor(START / 1000) + second + WEEK);
 const count = (second: number, primary: object | null, change: object = {}) =>
   line(second, "event_msg", { type: "token_count", info: null, rate_limits: { limit_id: "codex", primary, secondary: null, plan_type: "plus", ...change } });
 const refused = (second: number) => line(second, "event_msg", { type: "task_complete", error: { message: "private", codex_error_info: "usage_limit_exceeded" } });
@@ -73,7 +76,7 @@ test("an old number written again does not replace a newer one, but a real drop 
 test("numbers from an earlier period do not come back when a session writes them again", async () => {
   const s = setup();
   s.write("a", meta(0), count(1, slot(95, RESET - 86_400)), count(20, slot(95, RESET - 86_400)));
-  s.write("b", meta(2), count(10, slot(3)));
+  s.write("b", meta(2), count(10, since(5, 3)));
   assert.deepEqual(await used(s.home), { [key("a")]: [3] });
 });
 
@@ -165,9 +168,6 @@ test("an older session may run on the account that signed in later", async () =>
   assert.equal(quota.currentAccount("/elsewhere"), null);
 });
 
-const WEEK = 7 * 86_400;
-/** A weekly limit whose period began this many seconds after the test's start. */
-const since = (second: number, used_percent: number) => slot(used_percent, Math.floor(START / 1000) + second + WEEK);
 const byKey = async (home: string, quota?: CodexQuota) =>
   Object.fromEntries((await read(home, quota)).map((r) => [r.key, r.windows.map((w) => w.usedPct)]));
 
@@ -229,6 +229,50 @@ test("numbers of two unknown accounts do not add up to one", async () => {
   const none = { creator_account_id: null };
   s.write("a", meta(0, none), count(1, since(-5000, 50)), count(2, since(-5000, 5), { limit_id: "codex_mini" }), count(20, since(-90_000, 70)));
   assert.deepEqual(await byKey(s.home), { null: [70] });
+});
+
+test("a refused first request does not vouch for the numbers after it", async () => {
+  const s = setup();
+  s.write("b", meta(-50, { creator_account_id: "b" }), count(-49, since(-9000, 10)));
+  s.write("a", meta(0), count(1, since(-5000, 95)));
+  s.write("c", meta(10), refused(11), count(60, since(40, 3)));
+  assert.deepEqual(await byKey(s.home), { [key("b")]: [10], [key("a")]: [95], null: [3] });
+  s.write("c", meta(10), count(60, since(-90_000, 3)));
+  assert.deepEqual((await byKey(s.home))[key("a")], [95], "nor does a first number that cannot be its own");
+});
+
+test("a reset time that shifts a little is still the same account", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, since(-5000, 50)), count(20, since(-4800, 51)));
+  assert.deepEqual(await byKey(s.home), { [key("a")]: [51] });
+});
+
+test("a running session on the account that signed in later leaves that one current", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, since(-5000, 50)), count(20, since(-90_000, 12)));
+  s.write("b", meta(10, { creator_account_id: "b" }), count(11, since(-90_000, 11)));
+  const quota = new CodexQuota();
+  await read(s.home, quota);
+  assert.equal(quota.currentAccount(s.home), key("b"));
+});
+
+test("deleting readings does not change whose the next ones are", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, since(-5000, 50)), count(20, since(-90_000, 70)));
+  const quota = new CodexQuota();
+  await read(s.home, quota);
+  const restarted = new CodexQuota();
+  for (const each of [quota, restarted]) await each.ignore(START + 21_000);
+  assert.deepEqual(await byKey(s.home, quota), {});
+  appendFileSync(s.file("a"), count(30, since(-90_000, 71)));
+  for (const each of [quota, restarted]) assert.deepEqual(await byKey(s.home, each), { null: [71] });
+});
+
+test("a very long session is read in full", async () => {
+  const s = setup();
+  const numbers = Array.from({ length: 160_000 }, (_, i) => count(i / 100, slot(i % 2 ? 10 : 11)));
+  s.write("a", meta(0), numbers.join(""), count(2000, slot(12)));
+  assert.deepEqual(await used(s.home), { [key("a")]: [12] });
 });
 
 test("ignores other providers, chat that quotes the format, and old files", async () => {
