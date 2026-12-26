@@ -30,7 +30,7 @@ export const readingSchema = z.object({
   label: z.string(),
   plan: z.string().nullable(),
   windows: z.array(windowSchema),
-  /** When the vendor last listed every limit the account has. */
+  /** When the vendor last listed every limit the account has. For ChatGPT, every limit on the whole plan. */
   completeAt: z.iso.datetime().nullable(),
   limitReached: z.object({ at: z.iso.datetime(), resetsAt: z.iso.datetime().nullable() }).nullable(),
   /** The harness sent quota data this plugin could not read. */
@@ -118,10 +118,12 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
     }
   }
   const completeAt = newestOf(readings, (reading) => reading.completeAt)?.completeAt;
-  const shown = [...newest.values()].filter(({ window }) => {
+  const shown = [...newest.values()].filter(({ window, reading }) => {
     const sinceReset = now - time(window.resetsAt);
     if (sinceReset < 0) return true;
-    const dropped = completeAt != null && time(completeAt) > time(window.observedAt);
+    // ChatGPT reports a limit on one model apart from the plan's own, so its lists never cover those.
+    const listed = reading.subscription === "claude" || window.scope === null;
+    const dropped = listed && completeAt != null && time(completeAt) > time(window.observedAt);
     return !dropped && sinceReset < FORGET_AFTER_MS;
   });
   // Without an account, a new period can as well mean that someone switched accounts.

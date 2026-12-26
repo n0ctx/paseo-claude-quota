@@ -105,6 +105,20 @@ test("a limit the plan no longer has goes once it has reset, and a used one wait
   assert.deepEqual(await shown(s.home, later), [["codex:10080", 21]]);
 });
 
+test("a limit that still exists is not taken for a lost one", async () => {
+  const shown = async (home: string) => {
+    const [first, ...rest] = await read(home);
+    return combine("x", [first!, ...rest], (START / 1000 + 3660) * 1000).windows.map((w) => w.id);
+  };
+  const soon = START / 1000 + 3600;
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(5, soon, 300), { limit_id: "codex_mini" }), count(2, slot(20)));
+  assert.deepEqual(await shown(s.home), ["codex:10080", "codex_mini:300"], "a limit on one model is reported apart");
+  s.write("a", meta(0), count(1, slot(20)), count(9, slot(20)));
+  s.write("b", meta(2), count(5, slot(10, soon, 300), { secondary: slot(20) }));
+  assert.deepEqual(await shown(s.home), ["codex:300", "codex:10080"], "old numbers written again list old limits");
+});
+
 test("limits with their own name stay apart", async () => {
   const s = setup();
   s.write("a", meta(0), count(1, slot(40)), count(2, slot(5), { limit_id: "codex_mini" }));

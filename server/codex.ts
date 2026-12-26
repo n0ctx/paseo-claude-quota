@@ -200,7 +200,8 @@ export class CodexQuota {
     };
     this.known.set(key, known);
     if (plan && at >= known.planAt) Object.assign(known, { plan, planAt: at });
-    let current = complete;
+    // Numbers written again may date from before the plan had another limit.
+    let current = complete && windows.some(({ repeated }) => !repeated);
     for (const { window, repeated } of windows) {
       const saved = known.windows.get(window.id);
       if (saved && Date.parse(saved.observedAt) >= Date.parse(at)) continue;
