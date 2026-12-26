@@ -9,13 +9,13 @@ import { formatCollected, formatDuration, formatPct, formatReset, formatRowValue
 import en from "../client/locales/en.ts";
 import { allReadings, onReadings, ownReading, watchReadings } from "../client/readings.ts";
 import zhCN from "../client/locales/zh-CN.ts";
-import { readBuiltIn } from "../server/claude.ts";
+import { providerCommands, readBuiltIn, readPaseoConfig } from "../server/claude.ts";
 import { collectorWrap } from "../server/launch.ts";
 import { codexHomes, readReadings, readSnapshot } from "../server/snapshot.ts";
 import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readSavedReadings } from "../server/store.ts";
 import { chatgptSessionAccount, listAccounts, PRODUCTS, report, toReport, toUsageAccount } from "../server/usage.ts";
 import { watchSnapshot } from "../server/watch.ts";
-import { commandChanges, isolatedCommand, sharedCommand } from "../shared/launch-command.ts";
+import { commandChanges, isLoaded, isolatedCommand, sharedCommand } from "../shared/launch-command.ts";
 import { defaultDisplay, displaySettings, fallbackDisplay, STALE_AFTER_MS } from "../shared/settings.ts";
 import type { Reading } from "../shared/quota.ts";
 import type { Snapshot } from "../shared/snapshot.ts";
@@ -149,6 +149,20 @@ test("ChatGPT answers only for sessions that spend it", () => {
   const usage = accounts.map(toUsageAccount);
   assert.deepEqual(usage.map(({ label }) => label).sort(), ["ChatGPT Plus", "ChatGPT Pro in Pi"]);
   assert.ok(usage.every(({ key }) => /^[0-9a-f]{64}$/.test(key)));
+});
+
+test("knows when a Claude command was edited but not loaded", async () => {
+  const directory = temp();
+  const providers = { claude: { command: ["claude", "--chrome"] }, alt: { extends: "claude" }, codex: { command: ["codex"] } };
+  writeFileSync(path.join(directory, "config.json"), JSON.stringify({ agents: { providers } }));
+  const saved = providerCommands((await readPaseoConfig(directory))!);
+  const loaded = (commands: Record<string, string[]>, ids = ["claude", "alt"]) => isLoaded(ids, (id) => commands[id], saved);
+  assert.equal(loaded({ claude: ["claude", "--chrome"] }), true, "an unrelated provider does not matter");
+  assert.equal(loaded({ claude: ["claude"] }), false);
+  assert.equal(loaded({}), false);
+  assert.equal(loaded({ claude: ["claude", "--chrome"], alt: ["claude"] }), false);
+  assert.equal(loaded({}, ["alt"]), false, "a provider without a command follows the main one");
+  assert.equal(isLoaded(["claude"], () => undefined, {}), true);
 });
 
 test("detects whether the built-in source can still run", async () => {

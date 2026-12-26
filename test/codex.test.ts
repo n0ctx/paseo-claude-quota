@@ -165,6 +165,72 @@ test("an older session may run on the account that signed in later", async () =>
   assert.equal(quota.currentAccount("/elsewhere"), null);
 });
 
+const WEEK = 7 * 86_400;
+/** A weekly limit whose period began this many seconds after the test's start. */
+const since = (second: number, used_percent: number) => slot(used_percent, Math.floor(START / 1000) + second + WEEK);
+const byKey = async (home: string, quota?: CodexQuota) =>
+  Object.fromEntries((await read(home, quota)).map((r) => [r.key, r.windows.map((w) => w.usedPct)]));
+
+test("numbers of another account do not count for the one that started the session", async () => {
+  const s = setup();
+  const quota = new CodexQuota();
+  s.write("a", meta(0), count(1, since(-5000, 50)));
+  await read(s.home, quota);
+  // The filler puts the account's own numbers far from the end of the file.
+  appendFileSync(s.file("a"), line(2, "response_item", { text: "x".repeat(600_000) }) + count(20, since(-90_000, 70)) + count(21, since(-90_000, 71)) + refused(22));
+  const expected = { [key("a")]: [50], null: [71] };
+  assert.deepEqual(await byKey(s.home, quota), expected);
+  assert.deepEqual(await byKey(s.home), expected, "also after a restart");
+  assert.equal(quota.currentAccount(s.home), null);
+  assert.deepEqual(quota.readings().map((r) => r.limitReached?.at), [undefined, at(22)]);
+  appendFileSync(s.file("a"), count(30, since(-5000, 52)));
+  assert.deepEqual(await byKey(s.home, quota), { [key("a")]: [52], null: [71] }, "back on the first account");
+  assert.equal(quota.currentAccount(s.home), key("a"));
+});
+
+test("an account last seen in a period that is over is still told apart", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, since(5 - WEEK, 50)), count(20, since(-90_000, 70)));
+  assert.deepEqual(await byKey(s.home), { [key("a")]: [50], null: [70] });
+  s.write("a", meta(0), count(1, since(5 - WEEK, 50)), count(20, since(6, 1)));
+  assert.deepEqual(await byKey(s.home), { [key("a")]: [1] }, "the next period of the same account");
+});
+
+test("an early reset in a running session counts for its account, unless others are in use", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, since(-5000, 50)), count(20, since(15, 2)));
+  const [reading, ...rest] = await read(s.home);
+  assert.deepEqual([reading?.key, reading?.windows[0]?.usedPct, reading?.windows[0]?.replaced?.usedPct, rest.length], [key("a"), 2, 50, 0]);
+
+  s.write("b", meta(-50, { creator_account_id: "b" }), count(-49, since(-9000, 10)));
+  assert.deepEqual(await byKey(s.home), { [key("b")]: [10], [key("a")]: [50], null: [2] });
+  s.write("c", meta(30), count(31, since(15, 3)));
+  assert.deepEqual(await byKey(s.home), { [key("b")]: [10], [key("a")]: [3], null: [2] }, "a new session settles it");
+  appendFileSync(s.file("a"), count(40, since(15, 4)));
+  assert.deepEqual((await byKey(s.home))[key("a")], [4], "then the running one counts again");
+});
+
+test("with several accounts, another plan is another account", async () => {
+  const s = setup();
+  s.write("b", meta(-50, { creator_account_id: "b" }), count(-49, since(-9000, 10)));
+  s.write("a", meta(0), count(1, since(-WEEK, 50)), count(20, since(15, 2), { plan_type: "pro" }));
+  assert.deepEqual((await byKey(s.home))[key("a")], [50]);
+});
+
+test("a number reported late by a long reply is not taken for another account", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(600, since(-5000, 50)));
+  s.write("b", meta(2), count(700, since(300, 1)), count(800, since(300, 2)));
+  assert.deepEqual(await byKey(s.home), { [key("a")]: [2] });
+});
+
+test("numbers of two unknown accounts do not add up to one", async () => {
+  const s = setup();
+  const none = { creator_account_id: null };
+  s.write("a", meta(0, none), count(1, since(-5000, 50)), count(2, since(-5000, 5), { limit_id: "codex_mini" }), count(20, since(-90_000, 70)));
+  assert.deepEqual(await byKey(s.home), { null: [70] });
+});
+
 test("ignores other providers, chat that quotes the format, and old files", async () => {
   const s = setup();
   s.write("a", meta(0, { model_provider: "mine" }), count(1, slot(10)));

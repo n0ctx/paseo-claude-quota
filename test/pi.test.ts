@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -107,6 +108,37 @@ test("stops when Pi is turned off, and replaces a damaged file", async () => {
   writeFileSync(path.join(other.data, "accounts", "chatgpt.pi.unknown.json"), "{oops");
   await other.stream(limits(8));
   assert.equal((await other.reading())?.windows[0]?.usedPct, 8);
+});
+
+test("sessions that save at the same moment keep each other's numbers", async () => {
+  const pi = await load();
+  const file = path.join(pi.data, "pi-extension-test.mjs");
+  const start = Date.now() + 1500;
+  const names = Array.from({ length: 8 }, (_, i) => `m${i}`);
+  const session = `
+    const [file, name, start, event] = process.argv.slice(1);
+    const handlers = {};
+    (await import(file)).default({ on: (type, handler) => (handlers[type] = handler) });
+    await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
+    for (let i = 0; i < 5; i++) handlers.provider_stream_event({ data: { ...JSON.parse(event), limit_name: name + "_" + i }, provider: "openai-codex" });`;
+  await Promise.all(
+    names.map((name) => {
+      const args = ["--input-type=module", "-e", session, file, name, String(start), JSON.stringify(limits(7))];
+      return new Promise((resolve) => spawn(process.execPath, args, { stdio: "inherit" }).on("exit", resolve));
+    }),
+  );
+  assert.equal((await pi.reading())?.windows.length, 40);
+  assert.equal(existsSync(path.join(pi.data, "pi.lock")), false);
+});
+
+test("a lock left by a killed Pi does not stop saving", async () => {
+  const pi = await load();
+  const lock = path.join(pi.data, "pi.lock");
+  writeFileSync(lock, "");
+  utimesSync(lock, new Date(), new Date(Date.now() - 5000));
+  await pi.stream(limits(7));
+  assert.equal((await pi.reading())?.windows[0]?.usedPct, 7);
+  assert.equal(existsSync(lock), false);
 });
 
 test("never throws into Pi", async () => {

@@ -62,6 +62,11 @@ export async function readPaseoConfig(paseoHome: string): Promise<PaseoConfig | 
   return parsed.success ? parsed.data : null;
 }
 
+export const providerCommands = (config: PaseoConfig): Record<string, string[]> =>
+  Object.fromEntries(
+    Object.entries(config.agents?.providers ?? {}).flatMap(([id, { command }]) => (command ? [[id, command]] : [])),
+  );
+
 /** The flags that make the built-in source skip the local login. */
 const ISOLATING_FLAGS = ["--settings", "--setting-sources", "--bare"];
 

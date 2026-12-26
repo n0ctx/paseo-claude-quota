@@ -32,11 +32,12 @@ export const quotaWatch = defineSubscription({
   event: snapshotSchema,
 });
 
-/** Sends watchers a fresh snapshot after the settings screen edits Paseo's config. */
+/** Reads Paseo's config file again and sends watchers a fresh snapshot. */
 export const recheck = defineRpc({
   name: "snapshot.recheck",
   input: z.object({}),
-  output: z.object({}),
+  /** The command of each provider in the file. Missing from an older host, or if there is no readable file. */
+  output: z.object({ commands: z.record(z.string(), z.array(z.string())).optional() }),
 });
 
 export const deleteReadings = defineRpc({

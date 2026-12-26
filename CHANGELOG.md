@@ -9,6 +9,9 @@
 - A limit shows 100% only when it is used up.
 - A tool you turned off always stays in the settings, so you can turn it on again.
 - Claude sessions still start if Node.js or the plugin's files were removed while Paseo was running.
+- After you sign in to another ChatGPT account and resume an old Codex conversation, its numbers no longer count for the old account.
+- The switch for Paseo's built-in Claude usage no longer overwrites a command you edited in Paseo's config but have not reloaded.
+- Two Pi sessions that save at the same moment no longer lose a number.
 - One damaged or unreadable Codex file or folder no longer stops the other numbers.
 
 ## 0.0.3

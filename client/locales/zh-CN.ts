@@ -68,6 +68,8 @@ export default {
     builtInUsageOff:
       "没有在运行，因为 Paseo 的使用情况功能关着。一旦打开使用情况，它就会读取你的 Claude Code 登录并查询 Anthropic。",
     claudeDisabled: "Claude 提供商被停用时，只有关掉使用情况功能才能停止它。",
+    builtInReload:
+      "没有做任何改动。Paseo 的 config.json 里的 Claude 命令被改过，但 Paseo 还没有加载。请先在这台主机上运行 `paseo daemon reload`，再试一次。",
     builtInUnknown: "正在等待这台主机。",
     saved: "已保存的数据",
     savedHint: "保存在这台主机上，包含 Claude 账号邮箱。删除后，在这台主机收到新数字之前，只会显示其他已连接主机上的数据。Codex 自己的会话文件不受影响。",

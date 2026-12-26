@@ -3,11 +3,15 @@
 // it: Pi waits for each handler, and exits if an extension fails to load. This file must stay
 // self-contained: the plugin writes it to disk on its own.
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const PROVIDERS = ["openai-codex", "openai"];
+/** Saving takes milliseconds, so an older lock is from a Pi that was killed. */
+const LOCK_STALE_MS = 1000;
+const LOCK_WAIT_MS = 2000;
 
 export default function observeQuota(pi) {
   try {
@@ -15,7 +19,7 @@ export default function observeQuota(pi) {
     let queue = Promise.resolve();
     // Not returned, so Pi does not wait for the disk.
     const save = (update) => {
-      queue = queue.then(() => store(dataDir, update)).catch(() => {});
+      queue = queue.then(() => locked(dataDir, () => store(dataDir, update))).catch(() => {});
     };
     pi.on("provider_stream_event", ({ data, provider }) => {
       try {
@@ -87,6 +91,30 @@ function fromError(data) {
   if ((error.type ?? error.code) !== "usage_limit_reached" && error.code !== "usage_limit_reached") return null;
   const resetsAt = error.resets_at > 0 && error.resets_at <= 1e11 ? iso(error.resets_at) : null;
   return { plan: error.plan_type, windows: {}, unreadable: false, limitReached: { at: new Date().toISOString(), resetsAt } };
+}
+
+/** One Pi at a time, or two that save at once would lose what one of them read. */
+async function locked(dataDir, work) {
+  const lock = join(dataDir, "pi.lock");
+  const giveUpAt = Date.now() + LOCK_WAIT_MS;
+  let held = false;
+  // Without the lock it still saves: a lost number is rare, and better than none.
+  while (!held && Date.now() < giveUpAt) {
+    try {
+      await (await open(lock, "wx", 0o600)).close();
+      held = true;
+    } catch (error) {
+      if (error.code !== "EEXIST") break;
+      const info = await stat(lock).catch(() => null);
+      if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) await rm(lock, { force: true });
+      else await sleep(5 + Math.random() * 20);
+    }
+  }
+  try {
+    await work();
+  } finally {
+    if (held) await rm(lock, { force: true });
+  }
 }
 
 async function store(dataDir, { plan, windows, completeAt, unreadable, limitReached }) {

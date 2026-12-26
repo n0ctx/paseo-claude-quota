@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
+import { providerCommands, readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
 import { collectorWrap } from "./server/launch.ts";
 import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
@@ -128,9 +128,10 @@ export default function contribute(server: PluginServerContext) {
     ),
   );
 
-  server.handle(recheck, () => {
+  server.handle(recheck, async () => {
     for (const listener of rechecks) listener();
-    return {};
+    const config = await readPaseoConfig(paseoHome);
+    return config ? { commands: providerCommands(config) } : {};
   });
 
   server.handle(deleteReadings, async () => {

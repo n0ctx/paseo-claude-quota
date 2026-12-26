@@ -11,7 +11,7 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { commandChanges } from "../shared/launch-command.ts";
+import { commandChanges, isLoaded } from "../shared/launch-command.ts";
 import { HARNESSES, type Harness } from "../shared/quota.ts";
 import { displaySettings, type Display } from "../shared/settings.ts";
 import { deleteReadings, recheck, type Snapshot } from "../shared/snapshot.ts";
@@ -230,6 +230,8 @@ function BuiltInRow({ snapshot }: { snapshot: Snapshot | null }) {
         const command = config.providers[id]?.command;
         return Array.isArray(command) ? command.map(String) : undefined;
       };
+      const { commands } = await refresh({});
+      if (commands && !isLoaded(targets, commandOf, commands)) throw new Error(t("settings.builtInReload"));
       await paseo.config.patch({ providers: commandChanges(!on, targets, commandOf) });
       await refresh({});
     } catch (cause) {

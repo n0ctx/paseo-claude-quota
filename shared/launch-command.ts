@@ -39,3 +39,15 @@ export function commandChanges(
   }
   return changes;
 }
+
+/**
+ * Whether Paseo runs the commands in its config file. It keeps the file in memory, so an edit counts
+ * only after a reload, and saving a command before that would overwrite the edit.
+ */
+export function isLoaded(
+  ids: readonly string[],
+  commandOf: (id: string) => string[] | undefined,
+  saved: Readonly<Record<string, readonly string[]>>,
+): boolean {
+  return ["claude", ...ids].every((id) => JSON.stringify(commandOf(id) ?? []) === JSON.stringify(saved[id] ?? []));
+}

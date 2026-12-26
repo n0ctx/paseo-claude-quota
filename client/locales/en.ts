@@ -68,6 +68,8 @@ export default {
     builtInUsageOff:
       "Idle, because Usage is off in Paseo. It would read your Claude Code login and query Anthropic if you turned Usage on.",
     claudeDisabled: "While the Claude provider is disabled, only turning off Usage stops it.",
+    builtInReload:
+      "Nothing changed. The Claude command in Paseo's config.json was edited, and Paseo has not loaded it yet. Run `paseo daemon reload` on this host, then try again.",
     builtInUnknown: "Waiting for this host.",
     saved: "Saved readings",
     savedHint: "Kept on this host, with your Claude email. After you delete them, only readings from your other connected hosts show until new numbers arrive here. Codex keeps its own session files.",
