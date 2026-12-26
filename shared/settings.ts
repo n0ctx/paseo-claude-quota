@@ -31,8 +31,12 @@ export const displaySettings = defineSettings({
 
 export type Display = z.infer<typeof displaySettings.schema>;
 export const defaultDisplay: Display = displaySettings.schema.parse({});
-/** For when the saved choices cannot be read. The user may have hidden the email. */
-export const fallbackDisplay: Display = { ...defaultDisplay, showEmail: false };
+/** For when the saved choices cannot be read. The user may have hidden the email or turned a harness off. */
+export const fallbackDisplay: Display = {
+  ...defaultDisplay,
+  showEmail: false,
+  harnesses: { "claude-code": false, codex: false, pi: false },
+};
 
 const MINUTE = 60_000;
 export const STALE_AFTER_MS: Record<Display["staleAfter"], number> = {

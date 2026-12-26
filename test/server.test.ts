@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import contribute from "../index.server.ts";
+import { defaultDisplay, type Display } from "../shared/settings.ts";
+
+type Hook = (event: { request: object }) => Promise<{ wrap?: unknown } | undefined>;
+type State = { status: "ready"; values: Display } | { status: "invalid" };
+const ready = (harnesses: Partial<Display["harnesses"]> = {}): State => ({
+  status: "ready",
+  values: { ...defaultDisplay, harnesses: { ...defaultDisplay.harnesses, ...harnesses } },
+});
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const count = (used: number) =>
+  `${JSON.stringify({
+    timestamp: new Date().toISOString(),
+    type: "event_msg",
+    payload: {
+      type: "token_count",
+      rate_limits: { limit_id: "codex", plan_type: "plus", primary: { used_percent: used, window_minutes: 10_080, resets_at: Date.now() / 1000 + 86_400 } },
+    },
+  })}\n`;
+
+/** The plugin's server half in a Paseo that has only what these tests need. */
+async function start(t: TestContext, first: State | Error) {
+  const home = mkdtempSync(path.join(tmpdir(), "server-"));
+  const dataDir = path.join(home, "plugin-data", "claude-quota");
+  const sessions = path.join(home, "codex", "sessions");
+  for (const directory of [dataDir, sessions]) mkdirSync(directory, { recursive: true });
+  const session = path.join(sessions, "rollout-a.jsonl");
+  const id = { id: "a", timestamp: new Date().toISOString(), model_provider: "openai", creator_account_id: "a" };
+  writeFileSync(session, `${JSON.stringify({ timestamp: id.timestamp, type: "session_meta", payload: id })}\n`);
+  Object.assign(process.env, { PASEO_HOME: home, CODEX_HOME: path.join(home, "codex") });
+  let state = first;
+  let changed = () => {};
+  let hook!: Hook;
+  const sources = new Map<string, { discover(scope: object): Promise<object[]> }>();
+  const stop = contribute({
+    registerSettings: () => ({
+      read: async () => {
+        if (state instanceof Error) throw state;
+        return state;
+      },
+      subscribe: (listener: () => void) => ((changed = listener), () => {}),
+    }),
+    addHook: (_name: string, run: Hook) => (hook = run),
+    registerUsageSource: (source: { id: string; discover(scope: object): Promise<object[]> }) => sources.set(source.id, source),
+    handle: () => {},
+  } as unknown as PluginServerContext) as () => void;
+  t.after(stop);
+  await wait(200);
+  return {
+    dataDir,
+    session,
+    stop,
+    open: (provider: string) => hook({ request: { provider, purpose: "interactive" } }),
+    chatgpt: () => sources.get("chatgpt-quota")!.discover({ kind: "global" }),
+    choose: async (next: State | Error) => {
+      state = next;
+      changed();
+      await wait(200);
+    },
+  };
+}
+
+test("sessions open when the settings cannot be read", async (t) => {
+  const s = await start(t, new Error("EACCES"));
+  for (const provider of ["claude", "pi", "opencode"]) assert.equal(await s.open(provider), undefined);
+});
+
+test("a harness that is off stays off when the settings become invalid", async (t) => {
+  const s = await start(t, ready({ "claude-code": false }));
+  await s.choose({ status: "invalid" });
+  assert.ok(existsSync(path.join(s.dataDir, "off-claude-code")));
+  assert.equal(await s.open("claude"), undefined);
+  await s.choose(ready());
+  assert.ok(!existsSync(path.join(s.dataDir, "off-claude-code")));
+  assert.ok((await s.open("claude"))?.wrap);
+});
+
+test("Codex is not read once it is off, also when that cannot be noted on disk", async (t) => {
+  const s = await start(t, ready());
+  chmodSync(s.dataDir, 0o500);
+  await s.choose(ready({ codex: false }));
+  appendFileSync(s.session, count(77));
+  await wait(3500);
+  chmodSync(s.dataDir, 0o700);
+  // Shown again without reading again, so anything read while off would appear.
+  s.stop();
+  await s.choose(ready());
+  assert.deepEqual(await s.chatgpt(), []);
+});
+
+test("Codex is read again once it is back on", async (t) => {
+  const s = await start(t, ready({ codex: false }));
+  appendFileSync(s.session, count(12));
+  await s.choose(ready());
+  assert.equal((await s.chatgpt()).length, 1);
+});

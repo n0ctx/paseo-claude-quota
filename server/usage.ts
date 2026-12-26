@@ -55,7 +55,7 @@ export function chatgptSessionAccount(
 ): Account | undefined {
   if (scope.provider === "codex") return codexAccount ? accounts.find(({ key }) => key === codexAccount) : undefined;
   if (scope.provider === "pi" && scope.model?.startsWith("openai-codex/")) {
-    return accounts.find(({ harnesses }) => harnesses.includes("pi"));
+    return accounts.find(({ reportedBy }) => reportedBy.includes("pi"));
   }
   return undefined;
 }

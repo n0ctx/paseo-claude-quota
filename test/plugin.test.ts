@@ -139,6 +139,11 @@ test("ChatGPT answers only for sessions that spend it", () => {
   assert.equal(spent("codex", undefined, B), undefined);
   assert.deepEqual(spent("pi", "openai-codex/gpt-6-luna", A), ["pi"]);
   assert.equal(spent("pi", "kimi-coding/k3", A), undefined);
+  const older = chatgpt({ harness: "pi", key: null, windows: [{ ...pi.windows[0]!, observedAt: at(-50) }] });
+  const joined = listAccounts("chatgpt", { readings: [chatgpt({}), older], harnesses: ALL, showEmail: true }, NOW);
+  assert.equal(joined.length, 1);
+  const session = { kind: "session", provider: "pi", model: "openai-codex/gpt-6-luna", env: {} } as const;
+  assert.equal(chatgptSessionAccount(session, joined, A)?.key, A, "also when Codex has the newer numbers");
   assert.equal(spent("claude", undefined, A), undefined);
   const usage = accounts.map(toUsageAccount);
   assert.deepEqual(usage.map(({ label }) => label).sort(), ["ChatGPT Plus", "ChatGPT Pro in Pi"]);

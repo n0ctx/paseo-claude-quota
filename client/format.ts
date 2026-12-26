@@ -52,22 +52,25 @@ export function formatRowValue(usedPct: number | null, resetsAt: string | null, 
   return usedPct !== null && usedPct >= 100 && wait > 0 ? formatDuration(wait, compact) : formatPct(usedPct, measure);
 }
 
-export function formatReset(resetsAt: string | null, now: number, language: Language): string {
-  const at = Date.parse(resetsAt ?? "");
-  if (!(at > now)) return language.t("hasReset");
-  const time = new Date(at);
-  const clock = time.toLocaleTimeString(language.locale, { hour: "numeric", minute: "2-digit" });
-  const sameDay = time.toDateString() === new Date(now).toDateString();
-  // A weekday alone is ambiguous once it is about a week away.
-  const far = at - now > 6 * 86_400_000;
-  const date = time.toLocaleDateString(language.locale, far ? { month: "short", day: "numeric" } : { weekday: "short" });
-  const day = sameDay ? "" : `${date} `;
-  return language.t("resetsIn", { duration: formatDuration(at - now, language), time: day + clock });
+/** "Sat 12:53 PM", or "Jan 2 12:53 PM" about a week away, where a weekday alone is ambiguous. */
+export function formatMoment(iso: string, now: number, { locale }: Language): string {
+  const time = new Date(iso);
+  const far = Math.abs(time.getTime() - now) > 6 * 86_400_000;
+  const day = time.toLocaleDateString(locale, far ? { month: "short", day: "numeric" } : { weekday: "short" });
+  return `${day} ${formatClock(time, locale)}`;
 }
 
-/** "Sat 12:53 PM", in the reader's time zone. */
-export const formatMoment = (iso: string, { locale }: Language) =>
-  new Date(iso).toLocaleString(locale, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const formatClock = (time: Date, locale: string) => time.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
+
+export function formatReset(resetsAt: string | null, now: number, language: Language): string {
+  const at = new Date(resetsAt ?? "");
+  if (!(at.getTime() > now)) return language.t("hasReset");
+  const sameDay = at.toDateString() === new Date(now).toDateString();
+  return language.t("resetsIn", {
+    duration: formatDuration(at.getTime() - now, language),
+    time: sameDay ? formatClock(at, language.locale) : formatMoment(at.toISOString(), now, language),
+  });
+}
 
 export function formatCollected(collectedAt: string, now: number, language: Language): string {
   const age = now - Date.parse(collectedAt);

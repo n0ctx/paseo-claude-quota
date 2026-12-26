@@ -61,7 +61,10 @@ export interface Account {
   collectedAt: string | null;
   limitReached: Reading["limitReached"];
   formatChanged: boolean;
+  /** Where the numbers shown come from. */
   harnesses: Harness[];
+  /** Every harness that has reported on the account, also with numbers that are now older. */
+  reportedBy: Harness[];
 }
 
 const DAY_MS = 86_400_000;
@@ -122,13 +125,19 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
     return !dropped && sinceReset < FORGET_AFTER_MS;
   });
   // Without an account, a new period can as well mean that someone switched accounts.
-  const key = readings.find((reading) => reading.key)?.key ?? null;
+  const attributed = readings.filter((reading) => reading.key).flatMap((reading) => reading.windows);
+  const early = (shown: SavedWindow) =>
+    attributed
+      .filter((window) => window.id === shown.id && sameReset(window.resetsAt, shown.resetsAt))
+      .map(resetEarlyAt)
+      .find((start) => start !== null) ?? null;
   const windows = shown
-    .map(({ window: { replaced, ...window } }): QuotaWindow =>
-      time(window.resetsAt) > now
-        ? { ...window, resetEarlyAt: key ? resetEarlyAt({ ...window, replaced }) : null }
-        : { ...window, usedPct: null, resetsAt: null, resetEarlyAt: null },
-    )
+    .map(({ window }): QuotaWindow => {
+      const { replaced: _, ...rest } = window;
+      return time(window.resetsAt) > now
+        ? { ...rest, resetEarlyAt: early(window) }
+        : { ...rest, usedPct: null, resetsAt: null, resetEarlyAt: null };
+    })
     .sort(byLength);
   // A reading whose numbers are not shown cannot say anything about the ones that are.
   const sources = readings.filter((reading) => shown.some((entry) => entry.reading === reading));
@@ -136,16 +145,19 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
   return {
     id,
     subscription: readings[0].subscription,
-    key,
+    key: readings.find((reading) => reading.key)?.key ?? null,
     label: readings.find(({ label }) => label)?.label ?? "",
     plan: latest?.reading.plan ?? readings.find(({ plan }) => plan)?.plan ?? null,
     windows,
     collectedAt: collectedAt(windows),
     limitReached: activeLimit(readings, latest?.window.observedAt, now),
     formatChanged: (sources.length > 0 ? sources : readings).some(({ formatChanged }) => formatChanged),
-    harnesses: HARNESSES.filter((harness) => (sources.length > 0 ? sources : readings).some((r) => r.harness === harness)),
+    harnesses: harnessesOf(sources.length > 0 ? sources : readings),
+    reportedBy: harnessesOf(readings),
   };
 }
+
+const harnessesOf = (readings: Reading[]) => HARNESSES.filter((harness) => readings.some((r) => r.harness === harness));
 
 /** A refusal holds until its reset, or until a later reply brings numbers again. */
 function activeLimit(readings: Reading[], latest: string | undefined, now: number): Reading["limitReached"] {

@@ -69,6 +69,23 @@ test("an old number written again does not replace a newer one, but a real drop 
   assert.deepEqual(await used(s.home), { [key("a")]: [3] });
 });
 
+test("numbers from an earlier period do not come back when a session writes them again", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(95, RESET - 86_400)), count(20, slot(95, RESET - 86_400)));
+  s.write("b", meta(2), count(10, slot(3)));
+  assert.deepEqual(await used(s.home), { [key("a")]: [3] });
+});
+
+test("an old session found late does not undo a newer refusal or format", async () => {
+  const s = setup();
+  const quota = new CodexQuota();
+  s.write("a", meta(0), count(5, slot(98)), refused(10), count(11, { percent: 1 }));
+  await read(s.home, quota);
+  s.write("b", meta(0), refused(2), count(3, slot(50)));
+  const [reading] = await read(s.home, quota);
+  assert.deepEqual([reading?.limitReached?.at, reading?.formatChanged, reading?.windows[0]?.usedPct], [at(10), true, 98]);
+});
+
 test("limits with their own name stay apart", async () => {
   const s = setup();
   s.write("a", meta(0), count(1, slot(40)), count(2, slot(5), { limit_id: "codex_mini" }));

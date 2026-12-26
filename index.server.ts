@@ -18,10 +18,17 @@ export default function contribute(server: PluginServerContext) {
   const paseoHome = env.PASEO_HOME || path.join(homedir(), ".paseo");
   const dataDir = path.join(paseoHome, "plugin-data", "claude-quota");
   const settings = server.registerSettings(displaySettings);
-  const readDisplay = async (): Promise<Display> => {
-    const state = await settings.read();
-    return state.status === "ready" ? state.values : fallbackDisplay;
+  /** Null when the saved choices cannot be read. Never throws: sessions wait for this when they open. */
+  const readSaved = async (): Promise<Display | null> => {
+    try {
+      const state = await settings.read();
+      return state.status === "ready" ? state.values : null;
+    } catch (error) {
+      console.error("Could not read the settings", error);
+      return null;
+    }
   };
+  const readDisplay = async () => (await readSaved()) ?? fallbackDisplay;
 
   const codex = new CodexQuota();
   let stopped = false;
@@ -31,14 +38,17 @@ export default function contribute(server: PluginServerContext) {
   const applyHarnesses = () => {
     applying = applying
       .then(async () => {
-        const { harnesses } = await readDisplay();
-        markHarnesses(dataDir, harnesses);
-        if (!harnesses.codex || stopped) {
+        const homes = codexHomes(await readPaseoConfig(paseoHome), env, homedir());
+        const saved = await readSaved();
+        // Unknown choices change nothing, so a harness that is off stays off.
+        if (!saved || stopped) return;
+        if (saved.harnesses.codex) {
+          stopCodex ??= watchCodex(codex, homes);
+        } else {
           stopCodex?.();
           stopCodex = undefined;
-        } else {
-          stopCodex ??= watchCodex(codex, codexHomes(await readPaseoConfig(paseoHome), env, homedir()));
         }
+        markHarnesses(dataDir, saved.harnesses);
       })
       .catch((error) => console.error("Could not apply the choice of harnesses", error));
   };

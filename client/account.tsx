@@ -85,7 +85,7 @@ function WindowSection({
       </Text>
       {window.resetEarlyAt ? (
         <Text style={{ color: foregroundMuted, fontSize: sm }}>
-          {t("resetEarly", { time: formatMoment(window.resetEarlyAt, language) })}
+          {t("resetEarly", { time: formatMoment(window.resetEarlyAt, now, language) })}
         </Text>
       ) : null}
     </View>
@@ -176,7 +176,7 @@ export function AccountSection({
         <WindowSection key={window.id} window={window} now={now} display={display} theme={theme} />
       ))}
       {refused ? (
-        <Notice theme={theme} text={t("limitReached", { time: formatMoment(limitReached.at, language) })} />
+        <Notice theme={theme} text={t("limitReached", { time: formatMoment(limitReached.at, now, language) })} />
       ) : null}
       {account.formatChanged ? <Notice theme={theme} text={t(`formatChanged.${subscription}`)} /> : null}
       <Text style={{ color: stale ? statusWarning : foregroundMuted, fontSize: sm }}>

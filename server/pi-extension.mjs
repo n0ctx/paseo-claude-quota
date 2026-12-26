@@ -84,15 +84,6 @@ function fromError(data) {
   return { plan: error.plan_type, windows: {}, unreadable: false, limitReached: { at: new Date().toISOString(), resetsAt } };
 }
 
-/** Remembers the period before this one. The same rule as `replacedBy` in shared/quota.ts. */
-function follow(saved, next) {
-  if (!saved) return next;
-  const same = Math.abs(Date.parse(saved.resetsAt) - Date.parse(next.resetsAt)) <= 60_000;
-  const replaced =
-    saved.usedPct === 0 || same ? saved.replaced : { usedPct: saved.usedPct, resetsAt: saved.resetsAt };
-  return replaced ? { ...next, replaced } : next;
-}
-
 async function store(dataDir, { plan, windows, unreadable, limitReached }) {
   if (existsSync(join(dataDir, "off-pi"))) return;
   const directory = join(dataDir, "accounts");
@@ -109,10 +100,7 @@ async function store(dataDir, { plan, windows, unreadable, limitReached }) {
     version: 1,
     label: "",
     plan: plan ?? known?.plan ?? null,
-    windows: {
-      ...known?.windows,
-      ...Object.fromEntries(Object.entries(windows).map(([id, next]) => [id, follow(known?.windows?.[id], next)])),
-    },
+    windows: { ...known?.windows, ...windows },
     limitReached: limitReached ?? known?.limitReached ?? null,
     unrecognizedAt: unreadable ? new Date().toISOString() : null,
   };

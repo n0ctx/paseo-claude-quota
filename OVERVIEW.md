@@ -26,7 +26,7 @@ To use only Claude Quota, turn off **Paseo's built-in Claude usage** in the plug
 
 ## Several hosts
 
-Install version 0.0.2 or later on each host. When hosts use the same account, the sidebar shows the newest reading of each limit from all the hosts your app is connected to. The comparison happens in the app, and hosts send each other nothing. A host with no Claude login shows the accounts of your other hosts.
+Install the same version of the plugin on each host. When hosts use the same account, the sidebar shows the newest reading of each limit from all the hosts your app is connected to. The comparison happens in the app, and hosts send each other nothing. A host with no Claude login shows the accounts of your other hosts.
 
 ## Settings
 

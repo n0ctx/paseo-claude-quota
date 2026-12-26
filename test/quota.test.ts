@@ -150,6 +150,10 @@ test("says when a vendor ended a period early", () => {
   assert.equal(early({ ...next, replaced: replaced(67, WEEK) }), null, "a reset that moved forward cut nothing short");
   assert.equal(early({ ...next, replaced: replaced(67, 2000) }, null), null, "it could be another account");
   assert.equal(early(next), null);
+  const byPi = pi({ windows: [{ ...week(9, 0, WEEK - 60), replaced: replaced(67, 2000) }] });
+  const joined = (...windows: SavedWindow[]) => combine("x", [codex({ windows }), byPi], NOW).windows[0]?.resetEarlyAt;
+  assert.equal(joined(next), null, "Pi may have changed accounts");
+  assert.equal(joined({ ...next, replaced: replaced(67, 2000) }), at(-60), "Codex knows, though Pi has the newest number");
   // An unused limit reports a later reset each time, which is not a new period.
   const first = week(67, -500, 2000);
   const unused = { ...week(0, -30, WEEK - 30), replaced: replacedBy(first, week(0, -30, WEEK - 30)) };

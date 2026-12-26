@@ -29,8 +29,8 @@ const slotSchema = z.object({ used_percent: z.number().min(0), window_minutes: z
 const limitsSchema = z.object({
   limit_id: z.string().nullish(),
   plan_type: z.string().nullish(),
-  primary: z.unknown(),
-  secondary: z.unknown(),
+  primary: z.unknown().optional(),
+  secondary: z.unknown().optional(),
 });
 
 interface SessionFile {
@@ -64,6 +64,7 @@ interface Known {
   windows: Map<string, SavedWindow>;
   limitReached: Reading["limitReached"];
   formatChanged: boolean;
+  formatAt: string;
 }
 
 /**
@@ -191,6 +192,7 @@ export class CodexQuota {
       windows: new Map(),
       limitReached: null,
       formatChanged: false,
+      formatAt: "",
     };
     this.known.set(key, known);
     if (plan && at >= known.planAt) Object.assign(known, { plan, planAt: at });
@@ -198,12 +200,15 @@ export class CodexQuota {
       const saved = known.windows.get(window.id);
       if (saved && Date.parse(saved.observedAt) >= Date.parse(at)) continue;
       // Codex can write its last numbers again without asking. Another session may know better.
-      const older = saved && sameReset(saved.resetsAt, window.resetsAt) && window.usedPct < saved.usedPct;
-      if (repeated && older) continue;
+      const newer = saved && (!sameReset(saved.resetsAt, window.resetsAt) || saved.usedPct > window.usedPct);
+      if (repeated && newer) continue;
       known.windows.set(window.id, { ...window, replaced: replacedBy(saved, window) });
     }
-    if (limitReached) known.limitReached = { at, resetsAt: null };
-    if (windows.length > 0 || unreadable) known.formatChanged = unreadable;
+    // Files are not read in the order they were written: an old session can be found late.
+    if (limitReached && at > (known.limitReached?.at ?? "")) known.limitReached = { at, resetsAt: null };
+    if ((windows.length > 0 || unreadable) && at >= known.formatAt) {
+      Object.assign(known, { formatChanged: unreadable, formatAt: at });
+    }
     return true;
   }
 

@@ -4,8 +4,9 @@
 
 - Shows ChatGPT quota as well, read from Codex and from Pi with a ChatGPT login.
 - Settings list the installed tools and let you choose which ones to read.
-- Shows whatever limits the service reports, of any length. A 5-hour limit that your plan no longer has disappears at its reset time instead of staying.
+- Shows whatever limits the service reports, of any length. A Claude limit that your plan no longer has, such as the 5-hour one, disappears at its reset time instead of staying.
 - Says when a service reset a limit ahead of time.
+- With several hosts, update each one: hosts on 0.0.2 or earlier show only their own readings.
 - Works side by side with Paseo's built-in Claude usage: each has its own card, and the warnings about the built-in one are gone.
 - The built-in Claude usage can be turned on again in settings, not only off.
 - The plugin's card in Usage is now called Claude Quota.
