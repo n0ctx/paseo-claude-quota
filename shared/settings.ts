@@ -21,6 +21,14 @@ export const displaySettings = defineSettings({
         pi: z.boolean().default(true),
       })
       .prefault({}),
+    /** The account that leads each row, by `Account.id`. Null follows the account in use. */
+    pinned: z
+      .object({ claude: z.string().nullable().default(null), chatgpt: z.string().nullable().default(null) })
+      .prefault({}),
+    /** Whether to collect from sessions outside Paseo. Each installs one file in the harness's own folder. */
+    terminals: z
+      .object({ "claude-code": z.boolean().default(false), pi: z.boolean().default(false) })
+      .prefault({}),
   }),
   migrate: (values) => {
     const saved = z.record(z.string(), z.unknown()).parse(values);

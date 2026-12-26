@@ -1,4 +1,4 @@
-import type { Account, Harness, QuotaWindow, Subscription } from "../shared/quota.ts";
+import type { Account, Harness, QuotaWindow, Source, Subscription } from "../shared/quota.ts";
 import type { Display } from "../shared/settings.ts";
 import type { useMessages } from "./messages.ts";
 
@@ -41,9 +41,41 @@ export function rowWindows(windows: QuotaWindow[], choice: Display["sidebarLimit
   return [...new Set(picked)].filter((window) => window !== undefined);
 }
 
-/** Where numbers came from, when that is not plain from the subscription. */
-export function sourceNote({ subscription, key, harnesses }: Account, t: Translate): string | null {
-  if (subscription === "claude") return null;
-  const harness = harnesses.map((name) => HARNESS_NAMES[name]).join(", ");
-  return t(key ? "source" : "sourceUnknown", { harness });
+export interface HostName {
+  label: string;
+  online: boolean;
+}
+
+/**
+ * Where numbers came from, without what is plain already: the limits of the only source, the only
+ * harness of a subscription, and the only host.
+ */
+export function sourceParts(
+  { harness, hostId, own, inferred, windows }: Source,
+  { subscription, sources }: Account,
+  hostOf: (hostId: string | null, own: boolean) => HostName | null,
+  t: Translate,
+): string[] {
+  const host = hostOf(hostId, own);
+  const limits = windows.map((window) => window.scope ?? (shortName(window, t) || window.id));
+  return [
+    sources.length > 1 ? [...new Set(limits)].join(", ") : null,
+    subscription === "claude" ? null : HARNESS_NAMES[harness],
+    host?.label,
+    host && !host.online ? t("offline") : null,
+    inferred ? t("inferred") : null,
+  ].filter((part) => part != null);
+}
+
+/** The limits on one model or feature that are used up. Null when a whole-plan limit is, which says more. */
+export function spentScopes({ windows }: Pick<Account, "windows">): QuotaWindow[] {
+  if (windows.some(({ scope, spent }) => scope === null && spent === "yes")) return [];
+  return windows.filter(({ scope, spent }) => scope !== null && spent !== null);
+}
+
+/** How far use is ahead of or behind an even pace, in points. */
+export function paceNote(usedPct: number, timeShare: number, t: Translate): string {
+  const ahead = Math.round(usedPct - timeShare);
+  if (ahead === 0) return t("pace.even");
+  return t(ahead > 0 ? "pace.over" : "pace.under", { value: Math.abs(ahead) });
 }

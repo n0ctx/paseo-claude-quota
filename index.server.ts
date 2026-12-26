@@ -1,21 +1,23 @@
-import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { providerCommands, readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
-import { collectorWrap } from "./server/launch.ts";
+import { CollectorHealth } from "./server/health.ts";
+import { homeDir } from "./server/home.ts";
+import { collectorLaunch, piCollector } from "./server/launch.ts";
 import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
-import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt } from "./server/store.ts";
+import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readHostId } from "./server/store.ts";
+import { applyTerminal, type TerminalHarness, type TerminalState } from "./server/terminals.ts";
 import { chatgptSessionAccount, inputSchema, listAccounts, report, toUsageAccount } from "./server/usage.ts";
 import { watchSnapshot } from "./server/watch.ts";
-import type { Subscription } from "./shared/quota.ts";
+import type { Harness, Subscription } from "./shared/quota.ts";
 import { displaySettings, fallbackDisplay, STALE_AFTER_MS, type Display } from "./shared/settings.ts";
 import { deleteReadings, quotaWatch, recheck } from "./shared/snapshot.ts";
 import type { HostReadings } from "./shared/view.ts";
 
 export default function contribute(server: PluginServerContext) {
   const { env } = process;
-  const paseoHome = env.PASEO_HOME || path.join(homedir(), ".paseo");
+  const paseoHome = env.PASEO_HOME || path.join(homeDir(env), ".paseo");
   const dataDir = path.join(paseoHome, "plugin-data", "claude-quota");
   const settings = server.registerSettings(displaySettings);
   /** Null when the saved choices cannot be read. Never throws: sessions wait for this when they open. */
@@ -31,14 +33,21 @@ export default function contribute(server: PluginServerContext) {
   const readDisplay = async () => (await readSaved()) ?? fallbackDisplay;
 
   const codex = new CodexQuota();
+  const health = new CollectorHealth(async (harness) => {
+    const readings = harness === "codex" ? codex.readings() : await readReadings(dataDir, codex, {});
+    const times = readings.filter((r) => r.harness === harness).flatMap((r) => [...r.windows.map((w) => w.observedAt), r.limitReached?.at ?? ""]);
+    return Math.max(0, ...times.map((at) => Date.parse(at) || 0));
+  });
+  const terminals: Partial<Record<TerminalHarness, TerminalState>> = {};
   let stopped = false;
   let stopCodex: (() => void) | undefined;
+  const rechecks = new Set<() => void>();
   /** Starts or stops collecting to match the settings. One at a time, so the last choice wins. */
   let applying = Promise.resolve();
   const applyHarnesses = () => {
     applying = applying
       .then(async () => {
-        const homes = codexHomes(await readPaseoConfig(paseoHome), env, homedir());
+        const homes = codexHomes(await readPaseoConfig(paseoHome), env);
         const saved = await readSaved();
         // Unknown choices change nothing, so a harness that is off stays off.
         if (!saved || stopped) return;
@@ -49,6 +58,14 @@ export default function contribute(server: PluginServerContext) {
           stopCodex = undefined;
         }
         markHarnesses(dataDir, saved.harnesses);
+        for (const harness of ["claude-code", "pi"] as const) {
+          const on = saved.terminals[harness] && saved.harnesses[harness];
+          const state = applyTerminal(harness, on, env, dataDir, () => piCollector(dataDir));
+          if (state) terminals[harness] = state;
+          else delete terminals[harness];
+        }
+        if (process.platform === "win32") health.set("pi", terminals.pi === "on" ? "waiting" : "unsupported");
+        for (const listener of rechecks) listener();
       })
       .catch((error) => console.error("Could not apply the choice of harnesses", error));
   };
@@ -59,8 +76,28 @@ export default function contribute(server: PluginServerContext) {
   void pruneReadings(dataDir).catch((error) => console.error("Could not prune old quota files", error));
 
   server.addHook("agent.open.before", async ({ request }) => {
-    const wrap = collectorWrap(request, dataDir, (await readDisplay()).harnesses);
-    return wrap ? { ...request, wrap } : undefined;
+    // What is installed for terminals loads in Paseo's sessions as well.
+    const installed = request.provider === "pi" ? terminals.pi : request.provider === "claude" ? terminals["claude-code"] : undefined;
+    const sameFolder = (request.env.CLAUDE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR) === env.CLAUDE_CONFIG_DIR;
+    // Claude Code runs only one of two mods with the same name, and lists the other as an error.
+    const loads = process.platform === "win32" && request.provider === "claude" && installed === "on" && sameFolder;
+    const failed = (harness: Harness) => health.set(harness, "failed");
+    const change = loads ? undefined : collectorLaunch(request, dataDir, (await readDisplay()).harnesses, failed);
+    if (request.purpose === "interactive") health.opened(request.agentId, change !== undefined || installed === "on");
+    return change && { ...request, ...change };
+  });
+  server.addHook("agent.close.after", async ({ agent }) => health.closed(agent.id));
+  server.addHook("agent.turn.before", async ({ agent }) => health.turnStarted(agent.id));
+  server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
+    if (outcome.kind !== "completed") return;
+    try {
+      // Pi can run on any provider. Only the ones it reaches with a ChatGPT login report quota.
+      const model = agent.provider === "pi" ? (await paseo.agents.ref(agent.id).refresh())?.agent.model : null;
+      if (agent.provider === "pi" && !/^openai(?:-codex)?\//.test(model ?? "")) return;
+      await health.turnFinished({ agentId: agent.id, provider: agent.provider });
+    } catch (error) {
+      console.error("Could not check whether quota was collected", (error as Error).name);
+    }
   });
 
   const readHost = async (sessionEnv?: Record<string, string | undefined>): Promise<HostReadings> => {
@@ -102,24 +139,33 @@ export default function contribute(server: PluginServerContext) {
     discover: async (scope) => {
       const accounts = listAccounts("chatgpt", await readHost());
       if (scope.kind === "global") return accounts.map(toUsageAccount);
-      const [home] = codexHomes(null, { ...env, ...scope.env }, homedir());
+      const [home] = codexHomes(null, { ...env, ...scope.env });
       const account = chatgptSessionAccount(scope, accounts, codex.currentAccount(home!));
       return account ? [toUsageAccount(account)] : [];
     },
   });
 
-  const rechecks = new Set<() => void>();
   server.handle(quotaWatch, (_input, { push }) =>
     watchSnapshot(
       dataDir,
       async () => {
         const { harnesses, showEmail } = await readDisplay();
-        return readSnapshot({ dataDir, paseoHome, env, codex, harnesses, showEmail });
+        return readSnapshot({
+          dataDir,
+          paseoHome,
+          env,
+          codex,
+          harnesses,
+          showEmail,
+          hostId: await readHostId(paseoHome),
+          health: (harness) => (harness === "codex" && codex.failed ? "failed" : health.of(harness)),
+          terminals: { ...terminals },
+        });
       },
       (snapshot) => void push(snapshot),
       (listener) => {
         rechecks.add(listener);
-        const unsubscribe = [settings.subscribe(listener), codex.onChange(listener)];
+        const unsubscribe = [settings.subscribe(listener), codex.onChange(listener), health.onChange(listener)];
         return () => {
           rechecks.delete(listener);
           for (const stop of unsubscribe) stop();

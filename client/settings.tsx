@@ -19,6 +19,7 @@ import { AccountSection, SectionNote, type Theme } from "./account.tsx";
 import { formatCollected } from "./format.ts";
 import { HARNESS_NAMES } from "./labels.ts";
 import { useMessages } from "./messages.ts";
+import { PinButton } from "./pin.tsx";
 import { useDisplay, useQuota, type Quota } from "./state.ts";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -53,7 +54,7 @@ function useInstalled(): ReadonlySet<string> | null {
 }
 
 /** The same view as the sidebar popover, so a change below shows its effect at once. */
-function Readings({ quota, display, theme }: { quota: Quota; display: Display; theme: Theme }) {
+function Readings({ quota, display, hostId, theme }: { quota: Quota; display: Display; hostId: string; theme: Theme }) {
   const { t } = useMessages();
   const { snapshot, sections, now } = quota;
   const muted = { padding: 16, color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 };
@@ -61,14 +62,21 @@ function Readings({ quota, display, theme }: { quota: Quota; display: Display; t
     <SettingsSection title={t("settings.reading")}>
       {sections.map((section) => (
         <SettingsCard key={section.subscription}>
-          {section.borrowed || !snapshot.wraps ? (
+          {section.borrowed ? (
             <View style={{ paddingHorizontal: 16, paddingTop: 16 }}>
-              <SectionNote section={section} snapshot={snapshot} theme={theme} />
+              <SectionNote section={section} snapshot={{ ...snapshot, health: undefined }} theme={theme} />
             </View>
           ) : null}
           {section.accounts.map((account) => (
             <View key={account.id} style={{ padding: 16 }}>
-              <AccountSection account={account} now={now} display={display} theme={theme} />
+              <AccountSection
+                account={account}
+                hostId={hostId}
+                now={now}
+                display={display}
+                theme={theme}
+                action={<PinButton account={account} among={section.accounts} theme={theme} />}
+              />
             </View>
           ))}
         </SettingsCard>
@@ -102,9 +110,11 @@ function HarnessSection({ quota }: { quota: Quota | null }) {
   if (supported.length === 0 && others.length === 0) return null;
   const hint = (harness: Harness) => {
     if (!values.harnesses[harness]) return t("settings.harnessOff");
-    if (harness !== "codex" && quota && !quota.snapshot.wraps) return t("settings.harnessWindows");
+    const state = quota?.snapshot.health?.[harness];
+    if (state === "unsupported") return t("settings.harnessWindows");
     const at = seenAt(harness);
     const reading = at ? formatCollected(at, quota?.now ?? 0, language) : t("settings.harnessWaiting");
+    if (state === "reopen" || state === "silent" || state === "failed") return `${reading}. ${t(`health.${state}.${harness}`)}`;
     return t("settings.harnessOn", { reading, about: t(`settings.about.${harness}`) });
   };
   return (
@@ -124,6 +134,40 @@ function HarnessSection({ quota }: { quota: Quota | null }) {
         {others.map(({ id, name }) => (
           <SettingsRow key={id} label={name} hint={t("settings.unsupported")} />
         ))}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+/** Collecting from sessions outside Paseo, which puts one file in the harness's own folder. */
+function TerminalSection({ quota }: { quota: Quota | null }) {
+  const { t } = useMessages();
+  const settings = useSettings(displaySettings);
+  const installed = useInstalled();
+  if (settings.status !== "ready") return null;
+  const { values, revision, saving } = settings;
+  const shown = (["claude-code", "pi"] as const).filter(
+    (harness) => values.harnesses[harness] && (values.terminals[harness] || !installed || installed.has(PROVIDER_IDS[harness])),
+  );
+  if (shown.length === 0) return null;
+  return (
+    <SettingsSection title={t("settings.terminals")}>
+      <SettingsCard>
+        {shown.map((harness) => {
+          const state = quota?.snapshot.terminals?.[harness];
+          const on = values.terminals[harness];
+          return (
+            <SettingsSwitch
+              key={harness}
+              label={t("settings.terminal", { name: HARNESS_NAMES[harness] })}
+              hint={t(`settings.terminalHint.${harness}`)}
+              error={on && (state === "failed" || state === "foreign") ? t(`settings.terminalError.${state}`) : undefined}
+              value={on}
+              onValueChange={(next) => void settings.save({ ...values, terminals: { ...values.terminals, [harness]: next } }, revision)}
+              disabled={saving}
+            />
+          );
+        })}
       </SettingsCard>
     </SettingsSection>
   );
@@ -284,12 +328,13 @@ function SavedRow() {
 
 export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
   const { t } = useMessages();
-  const quota = useQuota();
   const display = useDisplay(host.id);
+  const quota = useQuota(display?.pinned);
   return (
     <View>
-      {quota && display ? <Readings quota={quota} display={display} theme={theme} /> : null}
+      {quota && display ? <Readings quota={quota} display={display} hostId={host.id} theme={theme} /> : null}
       <HarnessSection quota={quota} />
+      <TerminalSection quota={quota} />
       <DisplaySection />
       <SettingsSection title={t("settings.source")}>
         <SettingsCard>

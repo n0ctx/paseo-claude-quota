@@ -29,6 +29,8 @@ export const readingSchema = z.object({
   harness: z.enum(HARNESSES),
   /** Null when the harness does not say which account it uses. */
   key: z.string().nullable(),
+  /** The person, for ChatGPT, where one can have several accounts. Missing from older versions. */
+  userKey: z.string().nullish(),
   label: z.string(),
   plan: z.string().nullable(),
   windows: z.array(windowSchema),
@@ -44,21 +46,45 @@ export const readingSchema = z.object({
 export type SavedWindow = z.infer<typeof windowSchema>;
 export type Reading = z.infer<typeof readingSchema>;
 
+/** A reading with where it came from. */
+export interface HostedReading extends Reading {
+  /** Null for a host whose plugin is too old to say. */
+  hostId?: string | null;
+  own?: boolean;
+  /** The account follows from the plan and reset time only. */
+  inferred?: boolean;
+}
+
+/** One harness on one host, with the limits whose newest numbers it gave. */
+export interface Source {
+  harness: Harness;
+  hostId: string | null;
+  own: boolean;
+  inferred: boolean;
+  observedAt: string;
+  windows: QuotaWindow[];
+}
+
 export interface QuotaWindow extends Omit<SavedWindow, "usedPct" | "resetsAt" | "replaced" | "since"> {
   /** Null once the window has reset: another device may already have used the new one. */
   usedPct: number | null;
   resetsAt: string | null;
   /** When the vendor started this period although the one before had time left. */
   resetEarlyAt: string | null;
+  /** Used up at the last reading. "unconfirmed" for a day after its reset time, until a new reading. */
+  spent: "yes" | "unconfirmed" | null;
 }
 
 export interface Account {
   id: string;
   subscription: Subscription;
   key: string | null;
+  userKey: string | null;
   label: string;
   plan: string | null;
   windows: QuotaWindow[];
+  /** Newest first. */
+  sources: Source[];
   /** The oldest of the open limits on the whole plan, so the time shown never overstates freshness. */
   collectedAt: string | null;
   limitReached: Reading["limitReached"];
@@ -76,6 +102,8 @@ const FORGET_AFTER_MS = 7 * DAY_MS;
 const SAME_RESET_MS = 60_000;
 /** Less than this is a vendor rounding its times. */
 const EARLY_BY_MS = 10 * 60_000;
+/** How long after its reset time a used-up limit still counts as possibly used up. */
+const UNCONFIRMED_MS = DAY_MS;
 
 const time = (iso: string) => Date.parse(iso);
 export const sameReset = (a: string, b: string) => Math.abs(time(a) - time(b)) <= SAME_RESET_MS;
@@ -111,8 +139,8 @@ function newestOf<T>(items: T[], at: (item: T) => string | null): T | undefined 
  * One account from everything known about it, on any harness and host. The newest reading of each
  * limit wins. Expiry comes last, so an old copy cannot bring back a limit the account no longer has.
  */
-export function combine(id: string, readings: [Reading, ...Reading[]], now: number): Account {
-  const newest = new Map<string, { window: SavedWindow; reading: Reading }>();
+export function combine(id: string, readings: [HostedReading, ...HostedReading[]], now: number): Account {
+  const newest = new Map<string, { window: SavedWindow; reading: HostedReading }>();
   for (const reading of readings) {
     for (const window of reading.windows) {
       const known = newest.get(window.id);
@@ -129,20 +157,23 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
     return !dropped && sinceReset < FORGET_AFTER_MS;
   });
   // Without an account, a new period can as well mean that someone switched accounts.
-  const attributed = readings.filter((reading) => reading.key).flatMap((reading) => reading.windows);
+  const attributed = readings.filter((reading) => reading.key ?? reading.userKey).flatMap((reading) => reading.windows);
   const early = (shown: SavedWindow) =>
     attributed
       .filter((window) => window.id === shown.id && sameReset(window.resetsAt, shown.resetsAt))
       .map(resetEarlyAt)
       .find((start) => start !== null) ?? null;
-  const windows = shown
-    .map(({ window }): QuotaWindow => {
+  const placed = shown
+    .map(({ window, reading }) => {
       const { replaced: _replaced, since: _since, ...rest } = window;
-      return time(window.resetsAt) > now
-        ? { ...rest, resetEarlyAt: early(window) }
-        : { ...rest, usedPct: null, resetsAt: null, resetEarlyAt: null };
+      const open: QuotaWindow = { ...rest, resetEarlyAt: early(window), spent: window.usedPct >= 100 ? "yes" : null };
+      const sinceReset = now - time(window.resetsAt);
+      if (sinceReset < 0) return { reading, window: open };
+      const spent = open.spent && sinceReset < UNCONFIRMED_MS ? ("unconfirmed" as const) : null;
+      return { reading, window: { ...open, usedPct: null, resetsAt: null, resetEarlyAt: null, spent } };
     })
-    .sort(byLength);
+    .sort((a, b) => byLength(a.window, b.window));
+  const windows = placed.map(({ window }) => window);
   // A reading whose numbers are not shown cannot say anything about the ones that are.
   const sources = readings.filter((reading) => shown.some((entry) => entry.reading === reading));
   const latest = newestOf(shown, ({ window }) => window.observedAt);
@@ -150,15 +181,40 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
     id,
     subscription: readings[0].subscription,
     key: readings.find((reading) => reading.key)?.key ?? null,
+    userKey: readings.find((reading) => reading.userKey)?.userKey ?? null,
     label: readings.find(({ label }) => label)?.label ?? "",
     plan: latest?.reading.plan ?? readings.find(({ plan }) => plan)?.plan ?? null,
     windows,
+    sources: sourcesOf(placed),
     collectedAt: collectedAt(windows),
     limitReached: activeLimit(readings, latest?.window.observedAt, now),
     formatChanged: (sources.length > 0 ? sources : readings).some(({ formatChanged }) => formatChanged),
     harnesses: harnessesOf(sources.length > 0 ? sources : readings),
     reportedBy: harnessesOf(readings),
   };
+}
+
+function sourcesOf(placed: { window: QuotaWindow; reading: HostedReading }[]): Source[] {
+  const sources = new Map<string, Source>();
+  for (const { window, reading } of placed) {
+    const { harness, hostId = null, own = false, inferred = false } = reading;
+    const id = [harness, hostId, own, inferred].join();
+    const source = sources.get(id) ?? { harness, hostId, own, inferred, observedAt: window.observedAt, windows: [] };
+    source.windows.push(window);
+    if (time(window.observedAt) > time(source.observedAt)) source.observedAt = window.observedAt;
+    sources.set(id, source);
+  }
+  return [...sources.values()].sort((a, b) => time(b.observedAt) - time(a.observedAt));
+}
+
+/**
+ * The share of a limit's period that had passed when its number was collected. Null when there is
+ * nothing to compare: a limit without use may not have started, and one that is used up is over.
+ */
+export function timeShare({ usedPct, resetsAt, durationSeconds, observedAt }: QuotaWindow): number | null {
+  if (!usedPct || usedPct >= 100 || resetsAt === null || durationSeconds === null) return null;
+  const left = (time(resetsAt) - time(observedAt)) / (durationSeconds * 1000);
+  return Math.min(100, Math.max(0, 100 * (1 - left)));
 }
 
 /** The later one, unless it only repeats a number from before the other was seen in the same period. */

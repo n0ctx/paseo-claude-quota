@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import en from "../client/locales/en.ts";
-import { longName, rowWindows, shortName, sourceNote } from "../client/labels.ts";
-import { combine, replacedBy, type Reading, type SavedWindow } from "../shared/quota.ts";
+import { longName, paceNote, rowWindows, shortName, sourceParts, spentScopes } from "../client/labels.ts";
+import { combine, replacedBy, timeShare, type Reading, type SavedWindow } from "../shared/quota.ts";
 import { viewQuota, type HostReadings } from "../shared/view.ts";
 
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
@@ -191,7 +191,69 @@ test("names limits of any length, and keeps the sidebar to two", () => {
   const weekly = combine("a", [claude({ windows: [seven(1, -1)] })], NOW).windows;
   assert.deepEqual((["both", "shortest", "longest"] as const).map((c) => rowWindows(weekly, c).length), [1, 1, 1]);
   assert.equal(longName({ ...windows[0]!, durationSeconds: null, scope: null }, t), "five_hour");
-  const [known] = only(host(codex({ windows: [week(1, -1)] })))!.accounts;
-  assert.equal(sourceNote(known!, t), "From Codex");
-  assert.match(sourceNote({ ...known!, key: null, harnesses: ["pi"] }, t)!, /account unknown/);
+});
+
+const accounts = (own: HostReadings, all?: HostReadings[], pinned?: Parameters<typeof viewQuota>[3]) => viewQuota(own, all ?? [own], NOW, pinned)[0]?.accounts ?? [];
+
+test("a user ID joins Pi to the user's only account, and never to another user's", () => {
+  const named = codex({ userKey: "u", windows: [week(40, -300)] });
+  const inferred = (...readings: Reading[]) => accounts(host(...readings)).map(({ id, sources }) => [id, sources[0]?.inferred]);
+  assert.deepEqual(inferred(named, pi({ userKey: "u", windows: [week(55, -1, 9000)] })), [["chatgpt:X", false]], "whatever the reset says");
+  assert.deepEqual(inferred(named, pi({ windows: [week(55, -1)] })), [["chatgpt:X", true]]);
+  assert.deepEqual(inferred(named, pi({ userKey: "v", windows: [week(55, -1)] })), [["chatgpt:user:v", false], ["chatgpt:X", false]], "the same reset does not join two people");
+  // One person with two workspaces: only the reset time tells them apart.
+  const second = codex({ key: "Y", userKey: "u", windows: [week(10, -200, 3000)] });
+  assert.deepEqual(inferred(named, second, pi({ userKey: "u", windows: [week(12, -1, 3000)] })), [["chatgpt:Y", true], ["chatgpt:X", false]]);
+  assert.equal(inferred(named, second, pi({ userKey: "u", windows: [week(12, -1, 9000)] }))[0]?.[0], "chatgpt:user:u");
+  // Codex from an older version, on another host, does not name the user.
+  assert.deepEqual(inferred(codex({ windows: [week(40, -300)] }), pi({ userKey: "u", windows: [week(55, -1)] })), [["chatgpt:X", true]]);
+});
+
+test("a pinned account stays first, also once its account is known", () => {
+  const old = codex({ windows: [week(40, -300)] });
+  const recent = codex({ key: "Y", windows: [week(5, -1, 3000)] });
+  const ids = (chatgpt: string | null, ...readings: Reading[]) => accounts(host(...readings), undefined, { chatgpt }).map(({ id }) => id);
+  assert.deepEqual(ids(null, old, recent), ["chatgpt:Y", "chatgpt:X"]);
+  assert.deepEqual(ids("chatgpt:X", old, recent), ["chatgpt:X", "chatgpt:Y"]);
+  assert.deepEqual(ids("chatgpt:gone", old, recent), ["chatgpt:Y", "chatgpt:X"], "an account that is gone leaves the choice open");
+  assert.deepEqual(ids("chatgpt:user:u", { ...old, userKey: "u" }, recent), ["chatgpt:X", "chatgpt:Y"]);
+  assert.equal(viewQuota(host(old, recent), [], NOW, { chatgpt: "chatgpt:X" })[0]?.current?.key, "X", "the sidebar follows");
+});
+
+test("each limit says which harness and host it came from", () => {
+  const mini = { ...week(30, -50), id: "mini", scope: "Codex Mini" };
+  const own = { ...host(codex({ windows: [week(40, -300), mini] })), hostId: "here" };
+  const other = { ...host(pi({ windows: [week(55, -1)] })), hostId: "there" };
+  const [account] = accounts(own, [own, other]);
+  const names = (offline = false) =>
+    account!.sources.map((source) => sourceParts(source, account!, (id, mine) => ({ label: `${id}`, online: mine || !offline }), t).join(" · "));
+  assert.deepEqual(names(true), ["wk · Pi · there · offline · matched by reset time", "Codex Mini · Codex · here"]);
+  assert.deepEqual(account!.sources.map(({ observedAt }) => observedAt), [at(-1), at(-50)]);
+  const [alone] = accounts(host(claude({ windows: [five(1, -1)] })));
+  assert.deepEqual(sourceParts(alone!.sources[0]!, alone!, () => null, t), [], "nothing to say with one source on one host");
+});
+
+test("a used-up limit on one model is not the whole plan's", () => {
+  const fable = (used_: number, observed: number, resets: number) => ({ ...seven(used_, observed, resets), id: "fable", scope: "Fable" });
+  const spent = (...windows: SavedWindow[]) => spentScopes(accounts(host(claude({ windows })))[0]!).map(({ scope, spent }) => [scope, spent]);
+  assert.deepEqual(spent(seven(50, -1), fable(100, -1, 600)), [["Fable", "yes"]]);
+  assert.deepEqual(spent(seven(50, -1), fable(99, -1, 600)), []);
+  assert.deepEqual(spent(seven(100, -1), fable(100, -1, 600)), [], "the plan's own limit says more");
+  assert.deepEqual(spent(seven(50, -1), fable(100, -60, -10)), [["Fable", "unconfirmed"]], "a reset time that passed proves nothing");
+  assert.deepEqual(spent(seven(50, -1), fable(100, -2 * DAY, -DAY)), []);
+  const [account] = accounts(host(claude({ windows: [seven(50, -1), fable(100, -60, -10)] })));
+  assert.equal(account?.windows[1]?.usedPct, null);
+});
+
+test("an even pace is measured when the number was collected", () => {
+  const share = (window: SavedWindow) => {
+    const passed = timeShare(accounts(host(claude({ windows: [window] })))[0]!.windows[0]!);
+    return passed === null ? null : Math.round(passed);
+  };
+  assert.equal(share(five(40, 0, 150)), 50);
+  assert.equal(share(five(40, -60, 150)), 30, "not now, when more may have been used");
+  assert.deepEqual([share(five(0, 0, 150)), share(five(100, 0, 150)), share(five(40, -60, -1))], [null, null, null]);
+  assert.equal(share({ ...five(40, 0, 150), durationSeconds: null }), null);
+  assert.equal(share(five(40, 0, 400)), 0, "a reset further away than the period is long");
+  assert.deepEqual([paceNote(40, 53.2, t), paceNote(60, 52, t), paceNote(50.3, 50, t)], ["13 points under an even pace", "8 points over an even pace", "On an even pace"]);
 });

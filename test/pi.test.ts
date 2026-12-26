@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,15 +19,20 @@ async function load() {
   const { default: extension } = await import(file);
   extension({ on: (name: string, handler: () => void) => handlers.set(name, handler) });
   const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
-  const stream = async (event: object, provider = "openai-codex") => {
+  const send = (event: object, provider = "openai-codex") =>
     assert.equal(handlers.get("provider_stream_event")!({ data: event, provider }), undefined, "Pi must not wait");
+  /** The event, then the end of its reply, which names the user if there is one. */
+  const stream = async (event: object, provider = "openai-codex", user?: string) => {
+    send(event, provider);
+    send({ type: "response.completed", response: { safety_identifier: user } }, provider);
     await settle();
   };
   const respond = async (headers: Record<string, string>, provider = "openai-codex") => {
     assert.equal(handlers.get("after_provider_response")!({ status: 200, headers }, { model: { provider } }), undefined);
+    send({ type: "response.completed", response: {} }, provider);
     await settle();
   };
-  return { data, stream, respond, extension, reading: async () => (await readSavedReadings(data))[0] };
+  return { data, send, settle, stream, respond, extension, reading: async () => (await readSavedReadings(data))[0] };
 }
 /** The shape OpenAI sent to Pi 1.11.0 on 2026-12-26. */
 const limits = (used_percent: number, change: object = {}, slot: object = {}) => ({
@@ -68,6 +74,41 @@ test("reads the headers when Pi falls back to HTTP", async () => {
   await pi.respond({ "x-codex-primary-used-percent": "12", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(RESET) });
   assert.deepEqual((await pi.reading())?.windows.map((w) => [w.id, w.usedPct]), [["codex:300", 12]]);
   assert.equal((await pi.reading())?.formatChanged, false);
+});
+
+const USER = createHash("sha256").update("user-1").digest("hex");
+const piReadings = async (data: string) =>
+  Object.fromEntries((await readSavedReadings(data)).map((r) => [r.userKey ?? "unknown", r.windows.map((w) => w.usedPct)]));
+
+test("keeps each user's numbers apart, also when they come before the user", async () => {
+  const pi = await load();
+  pi.send(limits(7));
+  pi.send({ type: "response.created", response: { safety_identifier: "user-1", instructions: "private" } });
+  await pi.settle();
+  assert.deepEqual(await piReadings(pi.data), { [USER]: [7] });
+  assert.doesNotMatch(readFileSync(path.join(pi.data, "accounts", `chatgpt.pi.${USER}.json`), "utf8"), /user-1|private/);
+  await pi.stream(limits(40), "openai-codex", "user-2");
+  await pi.stream(limits(9));
+  assert.deepEqual(Object.values(await piReadings(pi.data)).flat().sort(), [40, 7, 9].sort(), "a reply that names no one stays apart");
+});
+
+test("a refusal goes to the user whose limit ends then", async () => {
+  const pi = await load();
+  await pi.stream(limits(99), "openai-codex", "user-1");
+  await pi.stream({ type: "error", error: { type: "usage_limit_reached", plan_type: "prolite", resets_at: RESET } });
+  const [reading, ...rest] = await readSavedReadings(pi.data);
+  assert.deepEqual([reading?.userKey, reading?.limitReached?.resetsAt, rest.length], [USER, new Date(RESET * 1000).toISOString(), 0]);
+  await pi.stream({ type: "error", error: { type: "usage_limit_reached", plan_type: "prolite", resets_at: RESET + 9000 } });
+  assert.equal((await readSavedReadings(pi.data)).length, 2);
+});
+
+test("reads every limit in the headers", async () => {
+  const pi = await load();
+  const family = (name: string, used: string) => ({ [`x-${name}-primary-used-percent`]: used, [`x-${name}-primary-window-minutes`]: "10080", [`x-${name}-primary-reset-at`]: String(RESET) });
+  await pi.respond({ ...family("codex", "12"), ...family("codex-mini", "100"), "x-codex-plan-type": "plus" });
+  const reading = await pi.reading();
+  assert.deepEqual(reading?.windows.map((w) => [w.id, w.scope, w.usedPct]), [["codex:10080", null, 12], ["codex_mini:10080", "Codex Mini", 100]]);
+  assert.equal(reading?.plan, "ChatGPT Plus");
 });
 
 test("ignores other providers, other events and rate limits per minute", async () => {
@@ -117,7 +158,8 @@ async function saveTogether(data: string) {
     const handlers = {};
     (await import(file)).default({ on: (type, handler) => (handlers[type] = handler) });
     await new Promise((resolve) => setTimeout(resolve, start - Date.now()));
-    for (let i = 0; i < 5; i++) handlers.provider_stream_event({ data: { ...JSON.parse(event), limit_name: name + "_" + i }, provider: "openai-codex" });`;
+    for (let i = 0; i < 5; i++) handlers.provider_stream_event({ data: { ...JSON.parse(event), limit_name: name + "_" + i }, provider: "openai-codex" });
+    handlers.provider_stream_event({ data: { type: "response.completed", response: {} }, provider: "openai-codex" });`;
   const start = String(Date.now() + 1500);
   await Promise.all(
     Array.from({ length: 8 }, (_, i) => {

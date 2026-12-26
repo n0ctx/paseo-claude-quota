@@ -1,9 +1,11 @@
 import path from "node:path";
-import type { Harness, Reading } from "../shared/quota.ts";
-import type { Snapshot } from "../shared/snapshot.ts";
+import { HARNESSES, type Harness, type Reading } from "../shared/quota.ts";
+import type { Health, Snapshot } from "../shared/snapshot.ts";
 import { builtInState, readPaseoConfig, readSignedInAccount, type PaseoConfig } from "./claude.ts";
 import type { CodexQuota } from "./codex.ts";
+import { homeDir } from "./home.ts";
 import { readSavedReadings } from "./store.ts";
+import type { TerminalHarness, TerminalState } from "./terminals.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -34,6 +36,9 @@ export async function readSnapshot(input: {
   codex: Pick<CodexQuota, "readings">;
   harnesses: Record<Harness, boolean>;
   showEmail: boolean;
+  hostId: string | undefined;
+  health: (harness: Harness) => Health;
+  terminals: Partial<Record<TerminalHarness, TerminalState>>;
 }): Promise<Snapshot> {
   const config = await readPaseoConfig(input.paseoHome);
   const readings = await readReadings(input.dataDir, input.codex, claudeEnv(config, input.env));
@@ -42,7 +47,11 @@ export async function readSnapshot(input: {
     readings: readings.filter(({ harness }) => input.harnesses[harness]),
     harnesses: input.harnesses,
     builtIn: builtInState(config, input.env),
-    wraps: process.platform !== "win32",
+    // For apps with 0.0.3 or older, which read false as "nothing is collected here".
+    wraps: true,
+    hostId: input.hostId,
+    health: Object.fromEntries(HARNESSES.filter((name) => input.harnesses[name]).map((name) => [name, input.health(name)])),
+    terminals: input.terminals,
     showEmail: input.showEmail,
   };
 }
@@ -51,10 +60,12 @@ export async function readSnapshot(input: {
 export const claudeEnv = (config: PaseoConfig | null, env: Env): Env => ({ ...env, ...config?.agents?.providers?.claude?.env });
 
 /** Every Codex home that Paseo's Codex providers use. */
-export function codexHomes(config: PaseoConfig | null, env: Env, home: string): string[] {
-  const base = env.CODEX_HOME || path.join(env.HOME || home, ".codex");
+export function codexHomes(config: PaseoConfig | null, env: Env, platform = process.platform): string[] {
+  const base = env.CODEX_HOME || path.join(homeDir(env, platform), ".codex");
   const own = Object.entries(config?.agents?.providers ?? {}).flatMap(([id, provider]) =>
     (id === "codex" || provider.extends === "codex") && provider.env?.CODEX_HOME ? [provider.env.CODEX_HOME] : [],
   );
-  return [...new Set([base, ...own].map((directory) => path.resolve(directory)))];
+  const resolved = [base, ...own].map((directory) => path.resolve(directory));
+  // Windows does not tell cases apart, and the same folder read twice would count twice.
+  return [...new Set(platform === "win32" ? resolved.map((directory) => directory.toLowerCase()) : resolved)];
 }

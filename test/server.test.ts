@@ -9,10 +9,10 @@ import { defaultDisplay, type Display } from "../shared/settings.ts";
 
 type Hook = (event: { request: object }) => Promise<{ wrap?: unknown } | undefined>;
 type State = { status: "ready"; values: Display } | { status: "invalid" };
-const ready = (harnesses: Partial<Display["harnesses"]> = {}): State => ({
-  status: "ready",
+const ready = (harnesses: Partial<Display["harnesses"]> = {}) => ({
+  status: "ready" as const,
   values: { ...defaultDisplay, harnesses: { ...defaultDisplay.harnesses, ...harnesses } },
-});
+}) satisfies State;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const count = (used: number) =>
   `${JSON.stringify({
@@ -33,10 +33,11 @@ async function start(t: TestContext, first: State | Error) {
   const session = path.join(sessions, "rollout-a.jsonl");
   const id = { id: "a", timestamp: new Date().toISOString(), model_provider: "openai", creator_account_id: "a" };
   writeFileSync(session, `${JSON.stringify({ timestamp: id.timestamp, type: "session_meta", payload: id })}\n`);
-  Object.assign(process.env, { PASEO_HOME: home, CODEX_HOME: path.join(home, "codex") });
+  // HOME too, because the plugin can add files to harness folders there.
+  Object.assign(process.env, { HOME: home, PASEO_HOME: home, CODEX_HOME: path.join(home, "codex") });
   let state = first;
   let changed = () => {};
-  let hook!: Hook;
+  const hooks = new Map<string, Hook>();
   const sources = new Map<string, { discover(scope: object): Promise<object[]> }>();
   const stop = contribute({
     registerSettings: () => ({
@@ -46,17 +47,18 @@ async function start(t: TestContext, first: State | Error) {
       },
       subscribe: (listener: () => void) => ((changed = listener), () => {}),
     }),
-    addHook: (_name: string, run: Hook) => (hook = run),
+    addHook: (name: string, run: Hook) => hooks.set(name, run),
     registerUsageSource: (source: { id: string; discover(scope: object): Promise<object[]> }) => sources.set(source.id, source),
     handle: () => {},
   } as unknown as PluginServerContext) as () => void;
   t.after(stop);
   await wait(200);
   return {
+    home,
     dataDir,
     session,
     stop,
-    open: (provider: string) => hook({ request: { provider, purpose: "interactive" } }),
+    open: (provider: string) => hooks.get("agent.open.before")!({ request: { provider, purpose: "interactive", agentId: "a", env: {} } }),
     chatgpt: () => sources.get("chatgpt-quota")!.discover({ kind: "global" }),
     choose: async (next: State | Error) => {
       state = next;
@@ -99,4 +101,20 @@ test("Codex is read again once it is back on", async (t) => {
   appendFileSync(s.session, count(12));
   await s.choose(ready());
   assert.equal((await s.chatgpt()).length, 1);
+});
+
+test("terminal collectors come and go with their switch and their harness", async (t) => {
+  const on = (harnesses = {}): State => ({ status: "ready", values: { ...ready(harnesses).values, terminals: { "claude-code": true, pi: true } } });
+  const s = await start(t, ready());
+  const files = [".claude/skills/paseo-quota/register.js", ".pi/agent/extensions/paseo-quota.js"].map((file) => path.join(s.home, file));
+  const there = () => files.map((file) => existsSync(file));
+  assert.deepEqual(there(), [false, false]);
+  await s.choose(on());
+  assert.deepEqual(there(), [true, true]);
+  await s.choose(on({ pi: false }));
+  assert.deepEqual(there(), [true, false]);
+  await s.choose({ status: "invalid" });
+  assert.deepEqual(there(), [true, false], "unknown choices change nothing");
+  await s.choose(ready());
+  assert.deepEqual(there(), [false, false]);
 });

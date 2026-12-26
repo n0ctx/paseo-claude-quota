@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A thin line on each bar marks an even pace, and the details say how far you are ahead of it or behind.
+- A warning sign in the sidebar shows that a limit on a single model is used up. The details name the model and its reset time, and say that the rest still works.
+- The details show the tool, host and age of each reading, and whether that host is offline.
+- Pi and Codex are matched by a hash of the user ID in OpenAI's replies, not only by plan and reset time.
+- With several accounts, you can pin the one the sidebar shows.
+- Settings and details say when a session needs reopening, when replies bring no numbers, and when collecting failed.
+- Optional: collect from Claude Code and Pi outside Paseo. Off by default.
+- Windows: Claude sessions in Paseo are read, and Pi once you turn it on under Terminal sessions. Not tested on a real Windows computer.
 - A ChatGPT limit that your plan no longer has disappears after its reset time. It used to stay as "—" for a week.
 - An old reading on one host no longer hides newer ChatGPT numbers from another.
 - An older number that Codex writes again no longer replaces a newer one from another host.

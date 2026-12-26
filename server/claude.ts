@@ -1,9 +1,9 @@
-import { homedir } from "node:os";
 import path from "node:path";
 import { hashAccountKey, isWrapperLaunch } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 import { sharedCommand } from "../shared/launch-command.ts";
 import type { BuiltIn } from "../shared/snapshot.ts";
+import { homeDir } from "./home.ts";
 import { readJson } from "./store.ts";
 
 const claudeConfigSchema = z.object({
@@ -35,7 +35,7 @@ export interface SignedInAccount {
 export async function readSignedInAccount(
   env: Record<string, string | undefined>,
 ): Promise<SignedInAccount | null> {
-  const directory = env.CLAUDE_CONFIG_DIR?.trim() || env.HOME || homedir();
+  const directory = env.CLAUDE_CONFIG_DIR?.trim() || homeDir(env);
   const parsed = claudeConfigSchema.safeParse(await readJson(path.join(directory, ".claude.json")));
   if (!parsed.success) return null;
   const { accountUuid, organizationUuid, emailAddress } = parsed.data.oauthAccount;

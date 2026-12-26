@@ -49,7 +49,7 @@ interface SessionFile {
 interface Session {
   home: string;
   /** Null for a file that says nothing about a ChatGPT plan. */
-  meta: { id: string; createdAt: number; account: string | null } | null;
+  meta: { id: string; createdAt: number; account: string | null; userKey: string | null } | null;
   offset: number;
   /** False in a fork until its own part starts. What comes before was copied from the parent. */
   own: boolean;
@@ -81,6 +81,7 @@ interface Others {
 }
 
 interface Known {
+  userKey: string | null;
   plan: string | null;
   planAt: string;
   windows: Map<string, SavedWindow>;
@@ -104,10 +105,14 @@ export class CodexQuota {
   private queue: Promise<void> = Promise.resolve();
   private ignoreBefore = 0;
   private recent: readonly SessionFile[] = [];
+  /** Whether a sessions folder is there but could not be read. */
+  failed = false;
 
   /** Reads the sessions of the last week, or what was added to them since. */
   async scan(homes: readonly string[], now = Date.now()): Promise<void> {
     await this.enqueue(async () => {
+      const readable = await Promise.all(homes.map((home) => readdir(sessionsDir(home)).then(() => true, isMissing)));
+      this.failed = readable.includes(false);
       const found = (await Promise.all(homes.map((home) => recentFiles(home, now)))).flat();
       this.recent = found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_FILES);
       await this.read(this.recent);
@@ -148,6 +153,7 @@ export class CodexQuota {
           subscription: "chatgpt",
           harness: "codex",
           key: key || null,
+          userKey: known.userKey,
           label: "",
           plan: chatgptPlan(known.plan),
           windows,
@@ -200,7 +206,7 @@ export class CodexQuota {
   }
 
   private async readFile(file: string, home: string): Promise<Observation[]> {
-    const { size } = await stat(file);
+    const size = await sizeOf(file);
     let session = this.sessions.get(file);
     if (session && size === session.offset) return [];
     // A shorter file was replaced, so nothing known about it holds.
@@ -232,6 +238,7 @@ export class CodexQuota {
     // Numbers of two unknown accounts must not add up to one.
     if (!key && isOther(this.known.get(key), observation)) this.known.delete(key);
     const known: Known = this.known.get(key) ?? {
+      userKey: key ? (observation.session.meta?.userKey ?? null) : null,
       plan: null,
       planAt: "",
       windows: new Map(),
@@ -368,6 +375,7 @@ function startSession(home: string, line: Buffer): Session {
     id,
     createdAt: Date.parse(timestamp),
     account: account ? hashAccountKey(`${account}:${user ?? ""}`) : null,
+    userKey: user ? hashAccountKey(user) : null,
   };
   session.own = !parsed.data.forked_from_id;
   return session;
@@ -435,6 +443,17 @@ function readLimits(value: unknown, base: Observation): Observation | null {
   // Codex reports a plan's own limits together. A limit on one model comes separately.
   const complete = (limit ?? "codex") === "codex" && windows.length === slots.length;
   return { ...base, plan: plan ?? null, windows, first: first && windows.length > 0, unreadable: windows.length === 0, complete };
+}
+
+/** Windows can list an old size for a file that is still open, so there the file itself is asked. */
+async function sizeOf(file: string): Promise<number> {
+  if (process.platform !== "win32") return (await stat(file)).size;
+  const handle = await open(file, "r");
+  try {
+    return (await handle.stat()).size;
+  } finally {
+    await handle.close();
+  }
 }
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";

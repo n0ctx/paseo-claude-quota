@@ -6,6 +6,7 @@ import {
   SUBSCRIPTIONS,
   type Account,
   type Harness,
+  type HostedReading,
   type Reading,
   type Subscription,
 } from "./quota.ts";
@@ -15,7 +16,11 @@ export interface HostReadings {
   /** Harnesses the user wants collected and shown on this host. */
   harnesses: Record<Harness, boolean>;
   showEmail: boolean;
+  hostId?: string | undefined;
 }
+
+/** The accounts the user put first, by `Account.id`. */
+export type Pinned = Partial<Record<Subscription, string | null>>;
 
 export interface Section {
   subscription: Subscription;
@@ -35,14 +40,47 @@ interface Group {
 }
 
 /** What `own` shows, with the newest readings from any number of other hosts. */
-export function viewQuota(own: HostReadings, all: readonly HostReadings[], now: number): Section[] {
+export function viewQuota(own: HostReadings, all: readonly HostReadings[], now: number, pinned: Pinned = {}): Section[] {
   const hosts = [own, ...all.filter((host) => host !== own)];
   return SUBSCRIPTIONS.flatMap((subscription) => {
     const groups = groupAccounts(subscription, own, hosts, now);
     const section = subscription === "claude" ? signedInSection(groups) : newestSection(groups);
+    const first = groups.map(({ account }) => account).find((account) => isPinned(account, pinned[subscription]) && hasData(account));
+    if (first) section.accounts = [first, ...section.accounts.filter((account) => account !== first)];
     if (section.accounts.length === 0) return [];
-    return [{ subscription, ...section }];
+    return [{ subscription, ...section, current: first ?? section.current }];
   });
+}
+
+const userId = (subscription: Subscription, userKey: string) => `${subscription}:user:${userKey}`;
+/** The ID of an account known by its user only changes once its account is known. */
+export const isPinned = ({ id, subscription, userKey }: Account, pin: string | null | undefined): boolean =>
+  Boolean(pin) && (id === pin || (userKey !== null && userId(subscription, userKey) === pin));
+/** Whether the account will still have this ID later. */
+export const canPin = ({ key, userKey }: Account): boolean => Boolean(key ?? userKey);
+const hasData = ({ windows, limitReached }: Account) => windows.length > 0 || limitReached !== null;
+
+interface Owner {
+  id: string;
+  /** The account follows from the plan and reset time only. */
+  inferred: boolean;
+}
+
+/**
+ * The account a reading belongs to, or null for one of its own. A harness that names only the user
+ * can still mean one of several accounts, and one that names nobody leaves the plan and reset time
+ * to go by. Users that are known to differ are never joined.
+ */
+function ownerOf(reading: Reading, known: readonly Reading[], now: number): Owner | null {
+  const { subscription, key, userKey } = reading;
+  if (key) return { id: `${subscription}:${key}`, inferred: false };
+  const named = known.filter((other) => other.key);
+  const sameUser = named.filter((other) => userKey && other.userKey === userKey && other.plan === reading.plan);
+  if (new Set(sameUser.map((other) => other.key)).size === 1) return { id: `${subscription}:${sameUser[0]!.key}`, inferred: false };
+  const possible = sameUser.length > 0 ? sameUser : userKey ? named.filter((other) => !other.userKey) : known;
+  const match = possible.find((other) => looksSame(reading, other, now));
+  if (match) return { id: ownerOf(match, known, now)!.id, inferred: true };
+  return userKey ? { id: userId(subscription, userKey), inferred: false } : null;
 }
 
 function groupAccounts(subscription: Subscription, own: HostReadings, hosts: HostReadings[], now: number): Group[] {
@@ -51,13 +89,12 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
       .filter((reading) => reading.subscription === subscription && own.harnesses[reading.harness])
       .map((reading) => ({ host, index, reading })),
   );
-  const named = entries.filter(({ reading }) => reading.key);
-  const groups = new Map<string, typeof entries>();
-  for (const entry of entries) {
-    const { reading, index } = entry;
-    const key = reading.key ?? named.find((other) => looksSame(reading, other.reading, now))?.reading.key;
-    const id = `${subscription}:${key ?? `${reading.harness}:${index}`}`;
-    groups.set(id, [...(groups.get(id) ?? []), entry]);
+  const identified = entries.map(({ reading }) => reading).filter(({ key, userKey }) => key ?? userKey);
+  const groups = new Map<string, { host: HostReadings; reading: HostedReading }[]>();
+  for (const { host, index, reading } of entries) {
+    const { id, inferred } = ownerOf(reading, identified, now) ?? { id: `${subscription}:${reading.harness}:${index}`, inferred: false };
+    const hosted = { ...reading, hostId: host.hostId ?? null, own: host === own, inferred };
+    groups.set(id, [...(groups.get(id) ?? []), { host, reading: hosted }]);
   }
   return [...groups].flatMap(([id, members]) => {
     const [first, ...rest] = members.map(({ reading }) => reading);
@@ -96,7 +133,7 @@ function signedInSection(groups: Group[]): Found {
 
 /** For harnesses that do not: the account used last, on this host if it has any. */
 function newestSection(groups: Group[]): Found {
-  const known = groups.filter(({ account }) => account.windows.length > 0 || account.limitReached).sort(newestFirst);
+  const known = groups.filter(({ account }) => hasData(account)).sort(newestFirst);
   const own = known.filter((group) => group.own);
   const isOpen = ({ account }: Group) => hasOpenWindow(account) || account.limitReached !== null;
   // What this host knew before a reset says less than what another host knows now.

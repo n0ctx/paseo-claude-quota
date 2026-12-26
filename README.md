@@ -4,19 +4,32 @@
 
 A [Paseo](https://paseo.sh) plugin that shows your Claude and ChatGPT quota, collected from your normal sessions. It never reads your login tokens, calls Anthropic or OpenAI, or starts a session to get a reading. The interface comes in English and Simplified Chinese, except the cards in Paseo's Usage view, which are in English.
 
-- **Sidebar:** a row for each subscription, with its shortest and longest limit. Once a limit is used up, its percentage becomes the time left until it resets. Select the row for all limits, reset times and the age of the reading. It works even when Usage is turned off in Paseo.
+- **Sidebar:** a row for each subscription, with its shortest and longest limit. The thin line on each bar marks an even pace: how much of the period had passed when the number was collected. It is only a guide for spreading your use, because the service does not give quota back bit by bit. Once a limit is used up, its percentage becomes the time left until it resets. A warning sign means that a limit on a single model is used up while the rest of the plan still works. Select the row for all limits, reset times, and the tool, host and age of each reading. It works even when Usage is turned off in Paseo.
 - **Usage:** a Claude Quota and a ChatGPT Quota card in Paseo's own Usage view, when Usage is turned on.
-- **Settings:** see which tools are installed and choose which ones to read. You can also choose which limits the sidebar shows, whether percentages mean used or left, when a reading counts as old, and whether to show the account email.
+- **Settings:** see which tools are installed, whether collecting works, and what to do if it does not. Choose which tools to read, and whether to read Claude Code and Pi outside Paseo too. You can also choose which limits the sidebar shows, whether percentages mean used or left, when a reading counts as old, and whether to show the account email.
 
 ## What it reads
 
 | Tool | Subscription | Which sessions | Where the numbers come from |
 | --- | --- | --- | --- |
-| Claude Code | Claude | Opened in Paseo after the install | Claude Code's own output |
+| Claude Code | Claude | Opened in Paseo after the install. Others too, if you turn that on | Claude Code's own output |
 | Codex | ChatGPT | All on this host, also outside Paseo | The session files Codex keeps |
-| Pi | ChatGPT | Opened in Paseo after the install | The replies Pi gets from OpenAI |
+| Pi | ChatGPT | Opened in Paseo after the install. Others too, if you turn that on | The replies Pi gets from OpenAI |
 
 The limits shown are the ones the service reports. A plan with only a weekly limit shows only that one.
+
+### Sessions outside Paseo
+
+Codex sessions in a terminal always count. For Claude Code and Pi, turn on **Terminal sessions** in the plugin's settings. Each switch adds files to one folder, and turning it off removes them again. Your settings, status line and shell stay as they are.
+
+- **Claude Code:** a small plugin in `~/.claude/skills/paseo-quota`. It needs Claude Code 2.1.287 or later and gets only the 5-hour and weekly limits. Limits on single models still come only from sessions in Paseo.
+- **Pi:** one file, `~/.pi/agent/extensions/paseo-quota.js`.
+
+If you set `CLAUDE_CONFIG_DIR` or `PI_CODING_AGENT_DIR` for Paseo, the files go there instead. The plugin never replaces or removes a file with the same name that it did not write.
+
+### Windows
+
+Claude sessions opened in Paseo are read through the same small plugin, without adding anything to your Claude folder. Pi is read once you turn on Pi under **Terminal sessions**. **None of this has been tested on a real Windows computer yet.**
 
 ## Why
 
@@ -33,15 +46,16 @@ The plugin reads these files on the host where the tools run:
 - Claude Code's `.claude.json`, for the account ID, organization and email, so one account's numbers do not appear under another.
 - The `env` section of Claude Code's user and project settings, to skip sessions that use an API key or another provider. The plugin checks the same settings in the session's environment variables. Keys and tokens there are only checked for being set. They are never used, saved or sent.
 - Paseo's `config.json`, for the Usage switch and the Claude providers' commands and environment, to tell whether the built-in Claude source is on. It is also read for a `CODEX_HOME` set there.
+- Paseo's `server-id`, so the app can name the host a reading came from.
 - Codex's session files from the last seven days, in `~/.codex/sessions` or `CODEX_HOME`. They also hold your conversations. The plugin keeps only the plan name, percentages, reset times, and a hash of the account and user IDs that tells accounts apart. It saves none of it: the numbers stay in memory.
 
-In Pi sessions, the plugin loads a small extension that looks only for quota numbers and usage-limit errors in OpenAI's replies.
+In Pi sessions, the plugin loads a small extension that looks only for quota numbers, usage-limit errors and the user ID in OpenAI's replies. It keeps a hash of the ID, never the ID itself.
 
-For Claude it saves the email, plan name, percentages and reset times on that host, in a file only your user can read. For Pi it saves the same without an email, because Pi does not say which account it used. Your connected Paseo apps receive them from the host. Nothing is sent anywhere else. While Usage is on, anyone with read access to the host sees the email on the Claude Quota card, unless you turn off **Show account email**.
+For Claude it saves the email, plan name, percentages and reset times on that host, in a file only your user can read. On Windows, the protection is that of your user folder. For Pi it saves the hash of the user ID instead of an email. Your connected Paseo apps receive them from the host. Nothing is sent anywhere else. While Usage is on, anyone with read access to the host sees the email on the Claude Quota card, unless you turn off **Show account email**.
 
 ## Install
 
-Requires macOS or Linux and Paseo 0.22.4 or later.
+Requires Paseo 0.22.4 or later on macOS or Linux. Windows is supported but untested.
 
 1. **Install the plugin** with `paseo plugin add git:n0ctx/paseo-claude-quota`. The app asks once per device whether to allow it.
 2. **Reopen running Claude and Pi sessions.** Only sessions opened after the install are collected. Codex needs nothing.
@@ -59,12 +73,15 @@ The switch covers the Claude provider and any provider that extends it with its 
 - The Claude row says there is no data until Claude's first reply in a new or reopened session, unless another connected host already has a reading. The ChatGPT row appears with its first reading.
 - Readings over an hour old are dimmed. You can change the time in settings. After a window resets, it shows "—" until the next reply, because another device may already have used the new window. A limit that your plan no longer has disappears after its reset time. A ChatGPT limit on a single model can stay as "—" for a week.
 - If a service resets a limit ahead of time, the new numbers arrive with the next reply, and the details say when it was reset. None of these tools gets a notice about it, so the plugin works it out from the new reset time.
-- Pi and Codex on the same ChatGPT account show as one, once both have reported the same plan and reset time. Until then, the Pi reading is listed separately as "account unknown".
+- Pi and Codex on the same ChatGPT account show as one. OpenAI's replies name the user, and Codex's files name the user and the account, so the plugin can tell. If you have several accounts, such as a personal one and a workspace, Pi's reading joins the one with the same plan and reset time, and is marked "matched by reset time". If none fits, it is listed separately.
+- With several accounts, the sidebar follows the one used last. To keep one there, select the pin next to it in the details. The choice is saved per host.
+- When a used-up limit on a single model reaches its reset time, the plugin does not assume that it is available again. The warning sign turns gray until a new reading arrives, for one day at most.
+- If replies stop bringing numbers, the details say why and what to do, such as reopening a session from before the install. Sessions with an API key bring no numbers, and that is normal.
 - After you switch Claude accounts, sessions that were already open stop contributing until you reopen them. This keeps one account's numbers from appearing under another.
 - With several Paseo hosts, install the same version of the plugin on each one. The sidebar compares all of them and shows the newest reading of each limit, for hosts that use the same account. The comparison happens in the app: hosts send each other nothing. A host that goes offline usually still counts with its last reading until you restart the app. On a host with no Claude login, the sidebar shows the accounts of your other hosts, without the email if you turned it off on any connected host that has the account. The card in Paseo's Usage view still shows each host's own reading.
 - If you resume a Codex conversation after signing in to another ChatGPT account, its numbers are usually listed separately as "account unknown". They join the right account once that account starts a new conversation. Codex's files do not name the account that resumed one, so the plugin compares reset times. It cannot see the switch if the new account's current period began after the old account's last number, or less than 30 minutes before it. The numbers then count for the old account until the new one starts a conversation. If you use several accounts and OpenAI resets a limit ahead of time, the new numbers are also "account unknown" until you start a conversation.
 - In Paseo's Usage card, "Updated" is when the file was read. "Last collected" is the age that matters.
-- Not included: extra-usage balance, Claude and Pi in a terminal, custom providers, other subscriptions in Pi, and Claude or Pi on Windows. Codex on Windows has not been tested.
+- Not included: extra-usage balance, custom providers, and other subscriptions in Pi.
 
 ## After updating Paseo or Claude Code
 
@@ -73,9 +90,9 @@ The switch covers the Claude provider and any provider that extends it with its 
 
 ## Turn it off
 
-- **Disable:** `paseo plugin disable claude-quota`. New sessions start without the relay and the Pi extension.
+- **Disable:** `paseo plugin disable claude-quota`. New sessions in Paseo start without the relay and the Pi extension. Turn off **Terminal sessions** first, or sessions outside Paseo keep saving numbers.
 - **Uninstall:** `paseo plugin remove claude-quota`, then delete `~/.paseo/plugin-data/claude-quota` once no Claude or Pi session is running. To remove only the saved numbers, use **Delete** in the plugin's settings first.
-- **Before uninstalling,** turn **Paseo's built-in Claude usage** back on if you want it. After uninstalling, remove `--setting-sources=user,project,local` from `agents.providers.claude.command` in `~/.paseo/config.json` instead.
+- **Before uninstalling,** turn off **Terminal sessions**. If you forgot, delete the files listed under [Sessions outside Paseo](#sessions-outside-paseo). They do nothing once the plugin's data is gone. Also turn **Paseo's built-in Claude usage** back on if you want it. After uninstalling, remove `--setting-sources=user,project,local` from `agents.providers.claude.command` in `~/.paseo/config.json` instead.
 
 ## Develop
 
@@ -90,7 +107,7 @@ paseo plugin add "$PWD"
 
 After a change, run `paseo plugin reload claude-quota`.
 
-After editing `server/relay.mjs` or `server/pi-extension.mjs`, run `npm run build:collectors`. Paseo evaluates plugin code from memory, so both are embedded as text and written to the plugin's data directory at run time.
+After editing `server/relay.mjs`, `server/pi-extension.mjs` or `server/claude-mod.mjs`, run `npm run build:collectors`. Paseo evaluates plugin code from memory, so all three are embedded as text and written to the plugin's data directory at run time.
 
 The listing images are rendered from [`artwork/art.html`](artwork/art.html), using captures of the plugin with sample data. [`artwork/render.js`](artwork/render.js) says how.
 

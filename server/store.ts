@@ -24,7 +24,8 @@ const savedSchema = z.object({
 });
 type Saved = z.infer<typeof savedSchema>;
 
-export const PI_FILE = "chatgpt.pi.unknown";
+/** One file for each user, and one for replies that name none. */
+const PI_FILE = /^chatgpt\.pi\.(?:unknown|([0-9a-f]{64}))$/;
 
 export async function readJson(file: string): Promise<unknown> {
   try {
@@ -32,6 +33,12 @@ export async function readJson(file: string): Promise<unknown> {
   } catch {
     return null;
   }
+}
+
+/** The ID Paseo's own links use for this host. */
+export async function readHostId(paseoHome: string): Promise<string | undefined> {
+  const text = await readFile(path.join(paseoHome, "server-id"), "utf8").catch(() => "");
+  return text.trim() || undefined;
 }
 
 const accountsDir = (dataDir: string) => path.join(dataDir, "accounts");
@@ -60,7 +67,8 @@ export const chatgptPlan = (plan: string | null | undefined) =>
   plan ? `ChatGPT ${plan === "prolite" ? "Pro Lite" : titled(plan)}` : null;
 
 function toReading(name: string, saved: Saved): Reading {
-  const pi = name === PI_FILE;
+  const piFile = PI_FILE.exec(name);
+  const pi = piFile !== null;
   const windows = Object.entries(saved.windows).map(([id, window]): SavedWindow => {
     const [limit = "", minutes] = id.split(":");
     const saved = { ...window, replaced: window.replaced ?? null };
@@ -69,7 +77,8 @@ function toReading(name: string, saved: Saved): Reading {
   return {
     subscription: pi ? "chatgpt" : "claude",
     harness: pi ? "pi" : "claude-code",
-    key: pi ? null : name,
+    key: pi ? null : name.slice(0, 64),
+    ...(piFile?.[1] ? { userKey: piFile[1] } : {}),
     label: saved.label,
     plan: pi ? chatgptPlan(saved.plan) : saved.plan,
     windows,
@@ -80,7 +89,8 @@ function toReading(name: string, saved: Saved): Reading {
   };
 }
 
-const SAVED_NAME = `(?:[0-9a-f]{64}|${PI_FILE.replaceAll(".", "\\.")})`;
+/** "terminal" is for Claude sessions outside the relay. They report fewer limits. */
+const SAVED_NAME = "(?:[0-9a-f]{64}(?:\\.terminal)?|chatgpt\\.pi\\.(?:unknown|[0-9a-f]{64}))";
 
 async function listNames(dataDir: string, pattern: string): Promise<string[]> {
   const names = await readdir(accountsDir(dataDir)).catch(() => []);

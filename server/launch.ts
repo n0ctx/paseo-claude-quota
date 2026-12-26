@@ -5,6 +5,7 @@ import type { PluginLaunchWrap, PluginSessionOpenRequest } from "@getpaseo/plugi
 import type { Harness } from "../shared/quota.ts";
 import { PI_EXTENSION_SOURCE } from "./pi-extension-source.ts";
 import { RELAY_SOURCE } from "./relay-source.ts";
+import { writeClaudeMod } from "./terminals.ts";
 
 /**
  * Writes a collector under a name derived from its content, so an update never changes a file that
@@ -52,22 +53,37 @@ const WRAPS: Record<string, { harness: Harness; wrap(dataDir: string): PluginLau
   },
 };
 
-/** How to start a session so its quota is collected, or undefined to leave it untouched. */
-export function collectorWrap(
-  request: Pick<PluginSessionOpenRequest, "provider" | "purpose" | "wrap">,
+/** The file Pi loads, for sessions that Paseo does not start. */
+export const piCollector = (dataDir: string) => ensureFile(dataDir, "pi-extension", PI_EXTENSION_SOURCE);
+
+type Request = Pick<PluginSessionOpenRequest, "provider" | "purpose" | "wrap" | "env">;
+
+/**
+ * What to change about a session so its quota is collected, or undefined to leave it untouched.
+ * A failure is passed on, because the session must start all the same.
+ */
+export function collectorLaunch(
+  request: Request,
   dataDir: string,
   harnesses: Record<Harness, boolean>,
+  onFailure: (harness: Harness) => void = () => {},
   platform: NodeJS.Platform = process.platform,
-): PluginLaunchWrap | undefined {
+): Partial<Request> | undefined {
   const collector = Object.hasOwn(WRAPS, request.provider) ? WRAPS[request.provider] : undefined;
   // Paseo refuses to open a session whose hooks return two different wraps.
   if (!collector || request.wrap || request.purpose !== "interactive") return;
-  if (platform === "win32" || !harnesses[collector.harness]) return;
+  if (!harnesses[collector.harness]) return;
   try {
-    return collector.wrap(dataDir);
+    if (platform !== "win32") return { wrap: collector.wrap(dataDir) };
+    // A wrap needs a Node that never moves, or open sessions cannot restart. Claude skips a mod that
+    // is gone. It reports no limits on single models. Pi has no such variable.
+    if (request.provider !== "claude") return;
+    const present = request.env.CLAUDE_CODE_PLUGIN_DIRS ?? process.env.CLAUDE_CODE_PLUGIN_DIRS;
+    return { env: { ...request.env, CLAUDE_CODE_PLUGIN_DIRS: [present, writeClaudeMod(dataDir)].filter(Boolean).join(";") } };
   } catch (error) {
     // A missing launcher would stop the session from starting. Lose the reading instead.
     console.error("Could not prepare the quota collector; this session is not collected", error);
+    onFailure(collector.harness);
     return;
   }
 }

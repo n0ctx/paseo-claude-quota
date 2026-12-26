@@ -2,7 +2,7 @@ import { useSettings } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { displaySettings, fallbackDisplay, type Display } from "../shared/settings.ts";
 import type { Snapshot } from "../shared/snapshot.ts";
-import { viewQuota, type Section } from "../shared/view.ts";
+import { viewQuota, type Pinned, type Section } from "../shared/view.ts";
 import { allReadings, onReadings, ownReading } from "./readings.ts";
 
 /** The last values per host, so a popover opens with content instead of an empty frame. */
@@ -16,15 +16,15 @@ export interface Quota {
 }
 
 /** This host's quota, with newer or missing readings filled in from other connected hosts. */
-export function useQuota(): Quota | null {
+export function useQuota(pinned?: Pinned): Quota | null {
   const all = useSyncExternalStore(onReadings, allReadings, allReadings);
   const now = useNow();
   return useMemo(() => {
     const snapshot = ownReading();
     // A reading can arrive after the last tick.
     const at = Math.max(now, Date.now());
-    return snapshot && { snapshot, sections: viewQuota(snapshot, all, at), now: at };
-  }, [all, now]);
+    return snapshot && { snapshot, sections: viewQuota(snapshot, all, at, pinned), now: at };
+  }, [all, now, pinned]);
 }
 
 /** Null until the saved choices are known. */

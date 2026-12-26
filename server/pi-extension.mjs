@@ -2,8 +2,9 @@
 // saves the numbers beside itself. It changes nothing in the session, and must never delay or stop
 // it: Pi waits for each handler, and exits if an extension fails to load. This file must stay
 // self-contained: the plugin writes it to disk on its own.
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -12,21 +13,47 @@ const PROVIDERS = ["openai-codex", "openai"];
 /** Saving takes milliseconds, so an older lock is from a Pi that was killed. */
 const LOCK_STALE_MS = 1000;
 const LOCK_WAIT_MS = 2000;
+const IN_USE = ["EPERM", "EACCES", "EBUSY"];
+
+/** How long numbers wait for the user of the same reply. The two arrive together. */
+const HOLD_MS = 5000;
 
 export default function observeQuota(pi) {
   try {
     const dataDir = dirname(fileURLToPath(import.meta.url));
     let queue = Promise.resolve();
     // Not returned, so Pi does not wait for the disk.
-    const save = (update) => {
-      queue = queue.then(() => locked(dataDir, () => store(dataDir, update))).catch(() => {});
+    const save = (update, userKey) => {
+      queue = queue.then(() => locked(dataDir, () => store(dataDir, update, userKey))).catch(() => {});
+    };
+    let held = [];
+    let timer;
+    const release = (userKey) => {
+      clearTimeout(timer);
+      for (const update of held) save(update, userKey);
+      held = [];
+    };
+    const hold = (update) => {
+      held.push(update);
+      clearTimeout(timer);
+      timer = setTimeout(release, HOLD_MS, null);
+      timer.unref?.();
     };
     pi.on("provider_stream_event", ({ data, provider }) => {
       try {
-        if (data?.type !== "codex.rate_limits" && data?.type !== "error") return;
         if (!PROVIDERS.includes(provider)) return;
-        const update = data.type === "error" ? fromError(data) : fromEvent(data);
-        if (update) save(update);
+        if (data?.type === "codex.rate_limits") return hold(fromEvent(data));
+        if (data?.type === "error") {
+          const refusal = fromError(data);
+          if (refusal) save(refusal, null);
+          return;
+        }
+        if (held.length === 0 || !data?.response) return;
+        // The person, not the login: OpenAI puts it in each reply. The response also repeats private
+        // text, so nothing else is read. It is never kept for the next reply, as the login can change.
+        const { safety_identifier: user } = data.response;
+        if (typeof user === "string" && user) release(createHash("sha256").update(user).digest("hex"));
+        else if (data.type === "response.completed") release(null);
       } catch {
         // Never let collection affect the session.
       }
@@ -34,12 +61,13 @@ export default function observeQuota(pi) {
     // Pi falls back to plain HTTP where WebSocket is blocked. The numbers are in the headers then.
     pi.on("after_provider_response", ({ headers }, context) => {
       try {
-        if (!headers?.["x-codex-primary-used-percent"] || !PROVIDERS.includes(context?.model?.provider)) return;
-        save(fromHeaders(headers));
+        if (!PROVIDERS.includes(context?.model?.provider)) return;
+        for (const update of fromHeaders(headers ?? {})) hold(update);
       } catch {
         // Never let collection affect the session.
       }
     });
+    pi.on("session_shutdown", () => release(null));
   } catch {
     // A Pi without these events runs as usual.
   }
@@ -59,31 +87,41 @@ function toWindows(limit, slots, observedAt = new Date().toISOString()) {
   return windows;
 }
 
+const limitId = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 60);
+
 function fromEvent({ plan_type: plan, metered_limit_name, limit_name, rate_limits: limits }) {
-  const limit = String(metered_limit_name ?? limit_name ?? "codex").toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 60);
-  const slots = [limits?.primary, limits?.secondary];
+  const update = fromSlots(limitId(metered_limit_name ?? limit_name ?? "codex"), [limits?.primary, limits?.secondary]);
+  if (limits?.limit_reached === true) update.limitReached = { at: new Date().toISOString(), resetsAt: null };
+  return { ...update, plan };
+}
+
+function fromSlots(limit, slots) {
   const now = new Date().toISOString();
   const windows = toWindows(limit, slots, now);
   // A plan's own limits come together, so one that is missing is gone. The time is the one in the
   // windows: a later one would say that these are gone too.
   const count = Object.keys(windows).length;
   const completeAt = limit === "codex" && count > 0 && count === slots.filter(Boolean).length ? now : null;
-  const reached = limits?.limit_reached === true;
   // An account can have no limits at all. Only a limit in another shape means the format changed.
-  const unreadable = slots.some(Boolean) && count === 0;
-  return { plan, windows, completeAt, unreadable, limitReached: reached ? { at: now, resetsAt: null } : null };
+  return { windows, completeAt, unreadable: slots.some(Boolean) && count === 0, limitReached: null };
 }
 
+/** One update for each limit: "x-codex-…" for the plan, "x-codex-mini-…" for one model. */
 function fromHeaders(headers) {
-  const slot = (name) => {
-    const read = (field) => {
-      const value = headers[`x-codex-${name}-${field}`];
-      return value ? Number(value) : NaN;
+  const names = Object.keys(headers).flatMap((name) => /^x-(codex.*)-primary-used-percent$/i.exec(name)?.[1] ?? []);
+  const values = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
+  return names.map((name) => {
+    const slot = (which) => {
+      const read = (field) => {
+        const value = values[`x-${name.toLowerCase()}-${which}-${field}`];
+        return value ? Number(value) : NaN;
+      };
+      return { used_percent: read("used-percent"), window_minutes: read("window-minutes"), reset_at: read("reset-at") };
     };
-    return { used_percent: read("used-percent"), window_minutes: read("window-minutes"), reset_at: read("reset-at") };
-  };
-  const windows = toWindows("codex", [slot("primary"), slot("secondary")]);
-  return { windows, unreadable: Object.keys(windows).length === 0, limitReached: null };
+    const slots = [slot("primary"), slot("secondary")];
+    // An absent second limit has no headers, so it does not show that the list is complete.
+    return { ...fromSlots(limitId(name), slots), completeAt: null, plan: values["x-codex-plan-type"] };
+  });
 }
 
 function fromError(data) {
@@ -118,7 +156,7 @@ async function take(lock) {
     await (await open(lock, "wx", 0o600)).close();
     return true;
   } catch (error) {
-    if (error.code === "EEXIST") return false;
+    if (error.code === "EEXIST" || (process.platform === "win32" && IN_USE.includes(error.code))) return false;
     throw error;
   }
 }
@@ -144,18 +182,37 @@ async function removeStale(lock) {
   }
 }
 
-async function store(dataDir, { plan, windows, completeAt, unreadable, limitReached }) {
-  if (existsSync(join(dataDir, "off-pi"))) return;
-  const directory = join(dataDir, "accounts");
-  const file = join(directory, "chatgpt.pi.unknown.json");
-  let previous;
+async function readSaved(file) {
   try {
-    previous = JSON.parse(await readFile(file, "utf8"));
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    return saved?.version === 1 ? saved : null;
   } catch {
     // Missing or damaged: start again from this event.
+    return null;
   }
+}
+
+/** A refusal names no user, but it ends when one of that user's limits does. */
+async function refusedFile(directory, { plan, limitReached }) {
+  const end = Date.parse(limitReached.resetsAt ?? "");
+  for (const name of await readdir(directory).catch(() => [])) {
+    if (!/^chatgpt\.pi\.[0-9a-f]{64}\.json$/.test(name)) continue;
+    const saved = await readSaved(join(directory, name));
+    const limits = saved && (!plan || saved.plan === plan) ? Object.values(saved.windows ?? {}) : [];
+    if (limits.some(({ resetsAt }) => Math.abs(Date.parse(resetsAt) - end) <= 60_000)) return name;
+  }
+  return null;
+}
+
+async function store(dataDir, update, userKey) {
+  if (existsSync(join(dataDir, "off-pi"))) return;
+  const { plan, windows, completeAt, unreadable, limitReached } = update;
+  const directory = join(dataDir, "accounts");
+  const refused = !userKey && limitReached?.resetsAt ? await refusedFile(directory, update) : null;
+  const file = join(directory, refused ?? `chatgpt.pi.${userKey ?? "unknown"}.json`);
+  const previous = await readSaved(file);
   // Another plan means another account, or new limits. Either way the old numbers say nothing.
-  const known = previous?.version === 1 && !(plan && previous.plan && plan !== previous.plan) ? previous : null;
+  const known = previous && !(plan && previous.plan && plan !== previous.plan) ? previous : null;
   const next = {
     version: 1,
     label: "",
@@ -169,9 +226,21 @@ async function store(dataDir, { plan, windows, completeAt, unreadable, limitReac
   const temporary = `${file}.${process.pid}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
-    await rename(temporary, file);
+    await replace(temporary, file);
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
+  }
+}
+
+/** Windows refuses to replace a file that another program has open, such as a virus scanner. */
+async function replace(from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rename(from, to);
+    } catch (error) {
+      if (process.platform !== "win32" || attempt === 5 || !IN_USE.includes(error.code)) throw error;
+      await sleep(10 * 2 ** attempt);
+    }
   }
 }

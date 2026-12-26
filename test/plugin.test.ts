@@ -10,7 +10,7 @@ import en from "../client/locales/en.ts";
 import { allReadings, onReadings, ownReading, watchReadings } from "../client/readings.ts";
 import zhCN from "../client/locales/zh-CN.ts";
 import { providerCommands, readBuiltIn, readPaseoConfig } from "../server/claude.ts";
-import { collectorWrap } from "../server/launch.ts";
+import { collectorLaunch } from "../server/launch.ts";
 import { codexHomes, readReadings, readSnapshot } from "../server/snapshot.ts";
 import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readSavedReadings } from "../server/store.ts";
 import { chatgptSessionAccount, listAccounts, PRODUCTS, report, toReport, toUsageAccount } from "../server/usage.ts";
@@ -22,6 +22,10 @@ import type { Snapshot } from "../shared/snapshot.ts";
 import type { HostReadings } from "../shared/view.ts";
 
 const HOUR = 3_600_000;
+/** Opens a session as Paseo would, and gives the wrap. */
+const collectorWrap = (request: object, data: string, harnesses: typeof ALL, platform: NodeJS.Platform = "darwin") =>
+  collectorLaunch({ provider: "claude", purpose: "interactive", env: {}, ...request }, data, harnesses, undefined, platform)?.wrap;
+const REST = { hostId: undefined, health: () => "waiting" as const, terminals: {} };
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
 const at = (minutes: number) => new Date(NOW + minutes * 60_000).toISOString();
 const A = hashAccountKey("acct-a:org-a");
@@ -211,12 +215,15 @@ test("wraps only sessions it can collect from", () => {
   assert.equal(collectorWrap(request, data, ALL, "win32"), undefined);
   const file = path.join(temp(), "file");
   writeFileSync(file, "");
-  assert.equal(collectorWrap(request, path.join(file, "data"), ALL, "darwin"), undefined);
+  const failed: string[] = [];
+  const opened = { ...request, env: {} };
+  assert.equal(collectorLaunch(opened, path.join(file, "data"), ALL, (harness) => failed.push(harness), "darwin"), undefined);
+  assert.deepEqual(failed, ["claude-code"]);
 });
 
 test("a Claude session starts without the relay when a file it needs has gone", () => {
   const data = path.join(temp(), "données 1");
-  const wrap = collectorWrap({ provider: "claude", purpose: "interactive" }, data, ALL)!;
+  const wrap = collectorWrap({}, data, ALL)!;
   const run = (change: Record<number, string> = {}) => {
     const [program, ...args] = [...wrap.map((part, index) => change[index] ?? part), "/bin/sh", "-c", 'printf "%s|" "$ELECTRON_RUN_AS_NODE" "$@"; exit 7', "sh", "a b", "$HOME"];
     const { status, stdout } = spawnSync(program!, args, { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: temp() } });
@@ -267,7 +274,7 @@ test("a disabled harness is not sent to other hosts", async () => {
   const data = temp();
   save(data, A, 60, 600);
   const read = async (harnesses: typeof ALL) =>
-    (await readSnapshot({ dataDir: data, paseoHome: temp(), env: { HOME: home("a") }, codex: { readings: () => [chatgpt({})] }, harnesses, showEmail: true })).readings.map((r) => r.harness);
+    (await readSnapshot({ dataDir: data, paseoHome: temp(), env: { HOME: home("a") }, codex: { readings: () => [chatgpt({})] }, harnesses, showEmail: true, ...REST })).readings.map((r) => r.harness);
   assert.deepEqual(await read(ALL), ["claude-code", "codex"]);
   assert.deepEqual(await read({ ...ALL, "claude-code": false }), ["codex"]);
   assert.deepEqual(await read({ ...ALL, codex: false }), ["claude-code"]);
@@ -276,14 +283,18 @@ test("a disabled harness is not sent to other hosts", async () => {
 test("follows every Codex home that Paseo uses", () => {
   const provider = (CODEX_HOME: string, extra = {}) => ({ env: { CODEX_HOME }, ...extra });
   const config = { agents: { providers: { codex: provider("/a"), work: provider("/b", { extends: "codex" }), claude: provider("/c") } } };
-  assert.deepEqual(codexHomes(config, { HOME: "/home/x" }, "/home/y"), ["/home/x/.codex", "/a", "/b"]);
-  assert.deepEqual(codexHomes(null, { CODEX_HOME: "/set" }, "/home/y"), ["/set"]);
+  assert.deepEqual(codexHomes(config, { HOME: "/home/x" }, "darwin"), ["/home/x/.codex", "/a", "/b"]);
+  assert.deepEqual(codexHomes(null, { CODEX_HOME: "/set" }, "darwin"), ["/set"]);
 });
 
 test("settings from before harnesses keep their meaning", async () => {
   const migrate = async (values: unknown) => displaySettings.schema.parse(await displaySettings.migrate?.(values, 1));
   const before = { measure: "left", staleAfter: "3h", showEmail: false };
-  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, sidebarLimits: "shortest", harnesses: ALL });
+  const added = { pinned: { claude: null, chatgpt: null }, terminals: { "claude-code": false, pi: false } };
+  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, ...added, sidebarLimits: "shortest", harnesses: ALL });
+  // Saved by 0.0.3, which has the same version number.
+  const { pinned: _pinned, terminals: _terminals, ...older } = defaultDisplay;
+  assert.deepEqual(displaySettings.schema.parse(older), defaultDisplay);
   assert.equal((await migrate({ ...before, sidebarLimits: "seven_day" })).sidebarLimits, "longest");
   assert.equal((await migrate({ ...before, sidebarLimits: "both" })).sidebarLimits, "both");
 });
@@ -304,7 +315,7 @@ test("follows the config directory set on Paseo's Claude provider", async () => 
   const paseoHome = temp();
   const config = { agents: { providers: { claude: { env: { CLAUDE_CONFIG_DIR: home("b") } } } } };
   writeFileSync(path.join(paseoHome, "config.json"), JSON.stringify(config));
-  const snapshot = await readSnapshot({ dataDir: temp(), paseoHome, env: { HOME: home("a") }, codex: NO_CODEX, harnesses: ALL, showEmail: true });
+  const snapshot = await readSnapshot({ dataDir: temp(), paseoHome, env: { HOME: home("a") }, codex: NO_CODEX, harnesses: ALL, showEmail: true, ...REST });
   assert.deepEqual(snapshot.readings.map((a) => a.key), [B]);
 });
 

@@ -12,6 +12,13 @@ const builtInSchema = z.object({
   restorable: z.array(z.string()),
 });
 
+/**
+ * "reopen": a session that was opened without a collector finished a reply. "silent": one with a
+ * collector did, and no numbers came. "failed": the collector or its files cannot be used.
+ */
+export const healthSchema = z.enum(["waiting", "working", "reopen", "silent", "failed", "unsupported"]);
+export type Health = z.infer<typeof healthSchema>;
+
 export const snapshotSchema = z.object({
   readings: z.array(readingSchema),
   /** The host's choice of harnesses. */
@@ -19,6 +26,12 @@ export const snapshotSchema = z.object({
   builtIn: builtInSchema,
   /** False on Windows hosts, where Claude and Pi sessions start without a collector. */
   wraps: z.boolean(),
+  /** The host's ID in Paseo. Missing from older versions, like everything below. */
+  hostId: z.string().optional(),
+  /** How collecting goes, for each harness that is turned on. */
+  health: z.partialRecord(z.enum(HARNESSES), healthSchema).optional(),
+  /** Harnesses whose sessions outside Paseo are collected, and what went wrong with that. */
+  terminals: z.partialRecord(z.enum(HARNESSES), z.enum(["on", "failed", "foreign"])).optional(),
   /** The host's email setting, for when another host shows its account. */
   showEmail: z.boolean(),
 });
