@@ -87,7 +87,8 @@ export function replacedBy(saved: SavedWindow | undefined, next: Pick<SavedWindo
 }
 
 function resetEarlyAt({ replaced, resetsAt, durationSeconds }: SavedWindow): string | null {
-  if (!replaced || durationSeconds === null) return null;
+  // A period that started early also ends later than the one it cut short.
+  if (!replaced || durationSeconds === null || time(resetsAt) <= time(replaced.resetsAt)) return null;
   const start = time(resetsAt) - durationSeconds * 1000;
   return time(replaced.resetsAt) - start > EARLY_BY_MS ? new Date(start).toISOString() : null;
 }

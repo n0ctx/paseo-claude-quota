@@ -1,7 +1,7 @@
 {
   "id": "claude-quota",
   "name": "Claude Quota",
-  "description": "Shows your Claude session and weekly limits in the sidebar, collected from normal sessions without querying Anthropic.",
+  "description": "Shows your Claude and ChatGPT limits in the sidebar, collected from normal Claude Code, Codex and Pi sessions without querying Anthropic or OpenAI.",
   "icon": "assets/icon.png",
   "media": [
     "assets/en/1-sidebar.png",
@@ -11,7 +11,7 @@
   ],
   "translations": {
     "zh-CN": {
-      "description": "在侧栏显示 Claude 的 5 小时和每周额度。数据来自你的正常会话，不会向 Anthropic 查询。",
+      "description": "在侧栏显示 Claude 和 ChatGPT 的额度。数据来自你在 Claude Code、Codex 和 Pi 里的正常会话，不会向 Anthropic 或 OpenAI 查询。",
       "media": [
         "assets/zh-CN/1-sidebar.png",
         "assets/zh-CN/2-limits.png",

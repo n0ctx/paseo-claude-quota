@@ -10,7 +10,7 @@ export default {
   left: "left",
   duration: { days: "{{value}}d", hours: "{{value}}h", minutes: "{{value}}m" },
   resetsIn: "Resets in {{duration}} · {{time}}",
-  resetEarly: "Reset ahead of time, {{time}}",
+  resetEarly: "Reset early · {{time}}",
   hasReset: "Reset. Waiting for a new reading",
   collectedNow: "Collected just now",
   collectedAgo: "Collected {{duration}} ago",

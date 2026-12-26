@@ -147,6 +147,7 @@ test("says when a vendor ended a period early", () => {
   const replaced = (usedPct: number, resets: number) => ({ usedPct, resetsAt: at(resets) });
   assert.equal(early({ ...next, replaced: replaced(67, 2000) }), at(-60));
   assert.equal(early({ ...next, replaced: replaced(67, -60) }), null, "the next period starts where the last one ends");
+  assert.equal(early({ ...next, replaced: replaced(67, WEEK) }), null, "a reset that moved forward cut nothing short");
   assert.equal(early({ ...next, replaced: replaced(67, 2000) }, null), null, "it could be another account");
   assert.equal(early(next), null);
   // An unused limit reports a later reset each time, which is not a new period.

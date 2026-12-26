@@ -2,7 +2,7 @@
   "name": "paseo-claude-quota",
   "version": "0.0.2",
   "private": true,
-  "description": "Shows your Claude session and weekly limits in Paseo's sidebar, collected from normal sessions without querying Anthropic.",
+  "description": "Shows your Claude and ChatGPT limits in the sidebar, collected from normal Claude Code, Codex and Pi sessions without querying Anthropic or OpenAI.",
   "type": "module",
   "files": [
     "paseo-plugin.json",

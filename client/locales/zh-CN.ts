@@ -10,7 +10,7 @@ export default {
   left: "剩余",
   duration: { days: "{{value}} 天", hours: "{{value}} 小时", minutes: "{{value}} 分钟" },
   resetsIn: "{{duration}}后重置 · {{time}}",
-  resetEarly: "{{time}} 提前重置过",
+  resetEarly: "已提前重置 · {{time}}",
   hasReset: "已重置，等待新数据",
   collectedNow: "刚刚采集",
   collectedAgo: "{{duration}}前采集",
