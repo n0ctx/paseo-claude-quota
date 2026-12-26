@@ -13,6 +13,8 @@ const CHUNK_BYTES = 1024 * 1024;
 const MAX_LINE_BYTES = 1024 * 1024;
 /** A long reply can report numbers from when it started, after another session saw newer ones. */
 const LATE_BY_MS = 30 * 60_000;
+/** How soon after its creation a session is still on the account that created it. */
+const NEW_MS = 30 * 60_000;
 /** How often known files are checked for more, and how often new files are looked for. */
 const CHECK_MS = 3_000;
 const FIND_MS = 15_000;
@@ -82,6 +84,8 @@ interface Known {
   plan: string | null;
   planAt: string;
   windows: Map<string, SavedWindow>;
+  /** When the period before the one in `windows` was last seen. */
+  replacedSeenAt: Map<string, string>;
   completeAt: string | null;
   limitReached: Reading["limitReached"];
   formatChanged: boolean;
@@ -131,7 +135,11 @@ export class CodexQuota {
   readings(): Reading[] {
     const isShown = (at: string) => Date.parse(at) > this.ignoreBefore;
     return [...this.known].flatMap(([key, known]): Reading[] => {
-      const windows = [...known.windows.values()].filter(({ observedAt }) => isShown(observedAt));
+      const windows = [...known.windows.values()].flatMap((window) => {
+        const seenAt = known.replacedSeenAt.get(window.id);
+        const replaced = seenAt && isShown(seenAt) ? window.replaced : null;
+        return isShown(window.observedAt) ? [{ ...window, replaced }] : [];
+      });
       const limitReached = known.limitReached && isShown(known.limitReached.at) ? known.limitReached : null;
       const formatChanged = known.formatChanged && isShown(known.formatAt);
       if (windows.length === 0 && !limitReached && !formatChanged) return [];
@@ -227,6 +235,7 @@ export class CodexQuota {
       plan: null,
       planAt: "",
       windows: new Map(),
+      replacedSeenAt: new Map(),
       completeAt: null,
       limitReached: null,
       formatChanged: false,
@@ -241,11 +250,13 @@ export class CodexQuota {
       if (saved && Date.parse(saved.observedAt) >= Date.parse(at)) continue;
       // Codex can write its last numbers again without asking. Another session may know better.
       const newer = saved && (!sameReset(saved.resetsAt, window.resetsAt) || saved.usedPct > window.usedPct);
-      if ((repeated && newer) || (saved && isLate(saved, window, at))) {
+      if ((repeated && newer) || (saved && isLate(saved, window, observation))) {
         current = false;
         continue;
       }
-      known.windows.set(window.id, { ...window, replaced: replacedBy(saved, window) });
+      const replaced = replacedBy(saved, window);
+      if (saved && replaced !== saved.replaced) known.replacedSeenAt.set(window.id, saved.observedAt);
+      known.windows.set(window.id, { ...window, replaced });
     }
     if (current && at > (known.completeAt ?? "")) known.completeAt = at;
     // Files are not read in the order they were written: an old session can be found late.
@@ -270,9 +281,9 @@ export class CodexQuota {
       return null;
     }
     const known = this.known.get(session.meta.account);
-    if (fits(known, observation)) session.movedAt = null;
+    // A new session is the best evidence there is. It also corrects numbers that were credited wrongly.
+    if (first || fits(known, observation)) session.movedAt = null;
     else if (isOther(known, observation)) session.movedAt = at;
-    else if (first) session.movedAt = null;
     // OpenAI can end a period ahead of time. With several accounts in use, it can as well be another one.
     else if (others.firstAt <= time && differs(known, observation)) session.movedAt = at;
     return session.movedAt ? null : session.meta.account;
@@ -291,17 +302,18 @@ export class CodexQuota {
   }
 }
 
-/** Whether it is from the period before the known one, which another session has just seen end. */
-const isLate = (saved: SavedWindow, window: SavedWindow, at: string) =>
-  saved.replaced !== null &&
-  sameReset(window.resetsAt, saved.replaced.resetsAt) &&
-  Date.parse(at) - Date.parse(saved.since ?? saved.observedAt) < LATE_BY_MS;
+/** Whether it is from the period before the known one, which another session has already seen end. */
+const isLate = (saved: SavedWindow, window: SavedWindow, { at, first }: Observation) => {
+  if (!saved.replaced || !sameReset(window.resetsAt, saved.replaced.resetsAt)) return false;
+  const isOver = Date.parse(window.resetsAt) <= Date.parse(at);
+  return isOver || (!first && Date.parse(at) - Date.parse(saved.since ?? saved.observedAt) < LATE_BY_MS);
+};
 
 /** Each limit in the observation that is news, with what was known about it before. */
-const changes = (known: Known | undefined, { at, windows }: Observation) =>
-  windows.flatMap(({ window, repeated }) => {
+const changes = (known: Known | undefined, observation: Observation) =>
+  observation.windows.flatMap(({ window, repeated }) => {
     const saved = known?.windows.get(window.id);
-    const isNews = saved && !repeated && Date.parse(at) > Date.parse(saved.observedAt) && !isLate(saved, window, at);
+    const isNews = saved && !repeated && Date.parse(observation.at) > Date.parse(saved.observedAt) && !isLate(saved, window, observation);
     return isNews ? [{ window, saved }] : [];
   });
 
@@ -399,7 +411,9 @@ function readLimits(value: unknown, base: Observation): Observation | null {
   const slots = [primary, secondary].filter((slot) => slot != null);
   // Null means "not reported", as in a refused request. It never clears a number.
   if (slots.length === 0) return null;
-  const first = base.session.last.size === 0 && !base.session.refused;
+  const { last, refused, meta } = base.session;
+  const isNew = Date.parse(base.at) - (meta?.createdAt ?? 0) < NEW_MS;
+  const first = last.size === 0 && !refused && isNew;
   const windows = slots.flatMap((slot) => {
     const parsed = slotSchema.safeParse(slot);
     if (!parsed.success) return [];

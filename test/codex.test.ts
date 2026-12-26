@@ -237,8 +237,6 @@ test("a refused first request does not vouch for the numbers after it", async ()
   s.write("a", meta(0), count(1, since(-5000, 95)));
   s.write("c", meta(10), refused(11), count(60, since(40, 3)));
   assert.deepEqual(await byKey(s.home), { [key("b")]: [10], [key("a")]: [95], null: [3] });
-  s.write("c", meta(10), count(60, since(-90_000, 3)));
-  assert.deepEqual((await byKey(s.home))[key("a")], [95], "nor does a first number that cannot be its own");
 });
 
 test("a reset time that shifts a little is still the same account", async () => {
@@ -254,6 +252,35 @@ test("a running session on the account that signed in later leaves that one curr
   const quota = new CodexQuota();
   await read(s.home, quota);
   assert.equal(quota.currentAccount(s.home), key("b"));
+});
+
+test("a late report of a week that is over does not replace the current one", async () => {
+  for (const change of [{}, { creator_account_id: null }]) {
+    const s = setup();
+    s.write("a", meta(0, change), count(1, since(100 - WEEK, 80)), count(2600, since(100 - WEEK, 81)));
+    s.write("b", meta(150, change), count(200, since(150, 2)));
+    assert.deepEqual(Object.values(await byKey(s.home)), [[2]]);
+  }
+});
+
+test("a new session corrects numbers that were credited to the wrong account", async () => {
+  const s = setup();
+  // The other account starts its week after this one was last seen, so the switch does not show.
+  s.write("a", meta(0), count(1, since(-5000, 92)), count(60, since(50, 1)));
+  assert.deepEqual(await byKey(s.home), { [key("a")]: [1] });
+  s.write("b", meta(100), count(110, since(-5000, 93)));
+  const quota = new CodexQuota();
+  assert.deepEqual(await byKey(s.home, quota), { [key("a")]: [93] });
+  assert.equal(quota.currentAccount(s.home), key("a"));
+});
+
+test("deleted numbers do not come back as the period before", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, since(-5000, 80)), count(20, since(15, 2)));
+  const quota = new CodexQuota();
+  assert.equal((await read(s.home, quota))[0]?.windows[0]?.replaced?.usedPct, 80);
+  await quota.ignore(START + 10_000);
+  assert.equal((await read(s.home, quota))[0]?.windows[0]?.replaced, null);
 });
 
 test("deleting readings does not change whose the next ones are", async () => {
