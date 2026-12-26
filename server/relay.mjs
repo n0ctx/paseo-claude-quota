@@ -227,7 +227,9 @@ function readWindows(unified, now) {
   let complete = limits.length > 0 && limits.length <= MAX_WINDOWS;
   for (const [name, { utilization, resetsAt, status }] of limits.slice(0, MAX_WINDOWS)) {
     const readable = /^\w{1,60}$/.test(name) && Number.isFinite(utilization) && utilization >= 0;
-    if (!readable || !Number.isFinite(resetsAt) || resetsAt * 1000 <= now.getTime()) {
+    // Seconds. A larger number is another unit, and makes a date the plugin cannot read back.
+    const upcoming = resetsAt * 1000 > now.getTime() && resetsAt <= 1e11;
+    if (!readable || !upcoming) {
       complete = false;
       continue;
     }

@@ -76,16 +76,15 @@ export function toReport(
   now = Date.now(),
 ): UsageReport {
   const product = PRODUCTS[subscription];
-  if (!account || account.windows.length === 0 || !account.collectedAt) {
-    return unavailable({ kind: "no_quota", detail: product.noData });
-  }
+  // A refusal can come before any numbers.
+  const collectedAt = account?.collectedAt ?? account?.limitReached?.at;
+  if (!account || !collectedAt) return unavailable({ kind: "no_quota", detail: product.noData });
+  const isOld = (at: string) => now - Date.parse(at) > staleAfterMs;
   const details: UsageDetail[] = [
-    {
-      id: "collected",
-      label: "Last collected",
-      value: formatTime(account.collectedAt),
-      tone: now - Date.parse(account.collectedAt) > staleAfterMs ? "warning" : "default",
-    },
+    { id: "collected", label: "Last collected", value: formatTime(collectedAt), tone: isOld(collectedAt) ? "warning" : "default" },
+    ...account.windows
+      .filter(({ observedAt, scope }) => scope !== null && isOld(observedAt) && observedAt < collectedAt)
+      .map(({ id, scope, observedAt }): UsageDetail => ({ id: `collected-${id}`, label: `${scope} collected`, value: formatTime(observedAt), tone: "warning" })),
   ];
   if (account.limitReached) {
     details.push({ id: "limit", label: "Limit reached", value: formatTime(account.limitReached.at), tone: "danger" });
@@ -96,7 +95,7 @@ export function toReport(
   return {
     status: "available",
     ...(account.plan ? { planLabel: account.plan } : {}),
-    observedAt: account.collectedAt,
+    observedAt: collectedAt,
     windows: account.windows.map((window) => {
       const named = windowFromReportedDuration({
         durationSeconds: window.durationSeconds,

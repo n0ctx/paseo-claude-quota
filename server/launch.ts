@@ -31,21 +31,20 @@ function holds(file: string, source: string): boolean {
   }
 }
 
-/** Starts Pi with the extension, or as it is if the file has gone. */
+// The files can go while Paseo keeps the wrap: an upgrade removes a versioned Node, or the user
+// removes the plugin's data. A session then starts without its collector.
+/**
+ * In the desktop app `execPath` is Paseo's Electron helper, which needs the variable to act as Node.
+ * Paseo removes it from session environments, so this puts it back for the relay alone.
+ */
+const WITH_RELAY =
+  'if [ -x "$0" ] && [ -f "$1" ]; then exec /usr/bin/env ELECTRON_RUN_AS_NODE=1 "$0" "$@"; fi; shift 2; exec "$@"';
 const WITH_EXTENSION = 'if [ -f "$0" ]; then exec "$@" --extension "$0"; fi; exec "$@"';
 
 const WRAPS: Record<string, { harness: Harness; wrap(dataDir: string): PluginLaunchWrap }> = {
   claude: {
     harness: "claude-code",
-    // In the desktop app `execPath` is Paseo's Electron helper, which needs the variable to act as
-    // Node. Paseo removes it from session environments, so `env` puts it back for the relay alone.
-    wrap: (dataDir) => [
-      "/usr/bin/env",
-      "ELECTRON_RUN_AS_NODE=1",
-      process.execPath,
-      ensureFile(dataDir, "relay", RELAY_SOURCE),
-      dataDir,
-    ],
+    wrap: (dataDir) => ["/bin/sh", "-c", WITH_RELAY, process.execPath, ensureFile(dataDir, "relay", RELAY_SOURCE), dataDir],
   },
   pi: {
     harness: "pi",

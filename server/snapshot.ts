@@ -36,8 +36,7 @@ export async function readSnapshot(input: {
   showEmail: boolean;
 }): Promise<Snapshot> {
   const config = await readPaseoConfig(input.paseoHome);
-  const claudeEnv = { ...input.env, ...config?.agents?.providers?.claude?.env };
-  const readings = await readReadings(input.dataDir, input.codex, claudeEnv);
+  const readings = await readReadings(input.dataDir, input.codex, claudeEnv(config, input.env));
   return {
     // Other hosts show these too, so what is turned off here stays here.
     readings: readings.filter(({ harness }) => input.harnesses[harness]),
@@ -47,6 +46,9 @@ export async function readSnapshot(input: {
     showEmail: input.showEmail,
   };
 }
+
+/** What Claude sessions start with, which can point to another login than the daemon's own. */
+export const claudeEnv = (config: PaseoConfig | null, env: Env): Env => ({ ...env, ...config?.agents?.providers?.claude?.env });
 
 /** Every Codex home that Paseo's Codex providers use. */
 export function codexHomes(config: PaseoConfig | null, env: Env, home: string): string[] {

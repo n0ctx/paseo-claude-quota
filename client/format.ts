@@ -18,9 +18,9 @@ export function toneFor(usedPct: number): Tone {
   return usedPct >= 70 ? "warning" : "ok";
 }
 
-/** The share to show, rounded so that used and left always add up to 100. */
+/** The share to show. Used and left always add up to 100, and only a limit that is used up shows as such. */
 export function shownPct(usedPct: number, measure: "used" | "left"): number {
-  const used = Math.round(usedPct);
+  const used = usedPct < 100 ? Math.min(99, Math.round(usedPct)) : Math.round(usedPct);
   return measure === "used" ? used : Math.max(0, 100 - used);
 }
 

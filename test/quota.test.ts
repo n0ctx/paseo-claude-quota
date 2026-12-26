@@ -118,6 +118,24 @@ test("Pi joins a Codex account only when both report the same reset", () => {
   assert.equal(join({ windows: [week(0, -1)] })?.length, 2, "an unused limit has no start of its own");
 });
 
+test("an expired reading here does not hide numbers another host has now", () => {
+  const here = host(pi({ windows: [week(30, -4 * DAY, -60)] }));
+  const there = host(codex({ windows: [week(70, -1)] }));
+  const section = only(here, [here, there]);
+  assert.deepEqual([section?.borrowed, section?.accounts.map(({ windows }) => windows[0]?.usedPct)], [true, [70]]);
+  assert.deepEqual(used(here), [[null]], "alone, it still says that it waits");
+});
+
+test("an old number written again does not beat a newer one from another host", () => {
+  const again = codex({ windows: [{ ...week(20, -1), since: at(-180) }] });
+  const real = codex({ windows: [week(80, -60)] });
+  for (const readings of [[again, real], [real, again]]) assert.deepEqual(used(host(readings[0]!), [host(readings[1]!)]), [[80]]);
+  const lowered = codex({ windows: [{ ...week(20, -1), since: at(-30) }] });
+  for (const readings of [[lowered, real], [real, lowered]]) assert.deepEqual(used(host(...readings)), [[20]], "the vendor can lower it");
+  const next = codex({ windows: [{ ...week(20, -1, 9000), since: at(-180) }] });
+  assert.deepEqual(used(host(real, next)), [[20]], "another period");
+});
+
 test("the ChatGPT row follows the account used last, and prefers this host", () => {
   const stale = codex({ windows: [week(40, -5 * DAY)] });
   const fresh = pi({ windows: [week(95, -1, 7000)] });

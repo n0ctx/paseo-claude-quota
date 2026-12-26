@@ -94,7 +94,10 @@ function HarnessSection({ quota }: { quota: Quota | null }) {
     const own = quota?.snapshot.readings.filter((reading) => reading.harness === harness) ?? [];
     return own.flatMap(({ windows }) => windows.map((w) => w.observedAt)).sort().at(-1) ?? null;
   };
-  const supported = HARNESSES.filter((harness) => seenAt(harness) || !installed || installed.has(PROVIDER_IDS[harness]));
+  // One that is off has no readings here, and must stay to be turned on again.
+  const supported = HARNESSES.filter(
+    (harness) => !values.harnesses[harness] || seenAt(harness) || !installed || installed.has(PROVIDER_IDS[harness]),
+  );
   const others = UNSUPPORTED.filter(({ id }) => installed?.has(id));
   if (supported.length === 0 && others.length === 0) return null;
   const hint = (harness: Harness) => {
@@ -215,8 +218,7 @@ function BuiltInRow({ snapshot }: { snapshot: Snapshot | null }) {
   }[status];
   const targets = on ? providers : restorable;
   if (targets.length === 0) {
-    const reason = t(on ? "settings.claudeDisabled" : "settings.builtInCustom");
-    return <SettingsRow label={label} hint={`${state} ${reason}`} />;
+    return <SettingsRow label={label} hint={on ? `${state} ${t("settings.claudeDisabled")}` : t("settings.builtInCustom")} />;
   }
 
   const change = async () => {

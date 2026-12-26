@@ -3,6 +3,13 @@
 ## Unreleased
 
 - A ChatGPT limit that your plan no longer has disappears after its reset time. It used to stay as "—" for a week.
+- An old reading on one host no longer hides newer ChatGPT numbers from another.
+- An older number that Codex writes again no longer replaces a newer one from another host.
+- An old limit on a single model no longer makes the whole account look old. It shows its own time instead.
+- A limit shows 100% only when it is used up.
+- A tool you turned off always stays in the settings, so you can turn it on again.
+- Claude sessions still start if Node.js or the plugin's files were removed while Paseo was running.
+- One damaged or unreadable Codex file or folder no longer stops the other numbers.
 
 ## 0.0.3
 

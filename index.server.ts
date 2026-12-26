@@ -4,7 +4,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
 import { collectorWrap } from "./server/launch.ts";
-import { codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
+import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
 import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt } from "./server/store.ts";
 import { chatgptSessionAccount, inputSchema, listAccounts, report, toUsageAccount } from "./server/usage.ts";
 import { watchSnapshot } from "./server/watch.ts";
@@ -63,16 +63,17 @@ export default function contribute(server: PluginServerContext) {
     return wrap ? { ...request, wrap } : undefined;
   });
 
-  const readHost = async (claudeEnv: Record<string, string | undefined>): Promise<HostReadings> => {
+  const readHost = async (sessionEnv?: Record<string, string | undefined>): Promise<HostReadings> => {
     const { harnesses, showEmail } = await readDisplay();
-    return { readings: await readReadings(dataDir, codex, claudeEnv), harnesses, showEmail };
+    const claude = sessionEnv ?? claudeEnv(await readPaseoConfig(paseoHome), env);
+    return { readings: await readReadings(dataDir, codex, claude), harnesses, showEmail };
   };
   const usageSource = (subscription: Subscription) => ({
     cacheTtlMs: 15_000,
     input: inputSchema,
     fetch: async (input: unknown) => {
       const { staleAfter } = await readDisplay();
-      return report(subscription, await readHost(env), input, STALE_AFTER_MS[staleAfter]);
+      return report(subscription, await readHost(), input, STALE_AFTER_MS[staleAfter]);
     },
   });
   server.registerUsageSource({
@@ -84,7 +85,7 @@ export default function contribute(server: PluginServerContext) {
     providers: ["claude"],
     locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
     discover: async (scope) => {
-      if (scope.kind === "global") return listAccounts("claude", await readHost(env)).map(toUsageAccount);
+      if (scope.kind === "global") return listAccounts("claude", await readHost()).map(toUsageAccount);
       if (scope.provider !== "claude" || usesOtherCredentials(scope.env)) return [];
       const signedIn = await readSignedInAccount(scope.env);
       const accounts = listAccounts("claude", await readHost(scope.env));
@@ -99,7 +100,7 @@ export default function contribute(server: PluginServerContext) {
     providers: ["codex", "pi"],
     locatorEnvKeys: ["CODEX_HOME"],
     discover: async (scope) => {
-      const accounts = listAccounts("chatgpt", await readHost(env));
+      const accounts = listAccounts("chatgpt", await readHost());
       if (scope.kind === "global") return accounts.map(toUsageAccount);
       const [home] = codexHomes(null, { ...env, ...scope.env }, homedir());
       const account = chatgptSessionAccount(scope, accounts, codex.currentAccount(home!));

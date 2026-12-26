@@ -62,6 +62,7 @@ The switch covers the Claude provider and any provider that extends it with its 
 - Pi and Codex on the same ChatGPT account show as one, once both have reported the same plan and reset time. Until then, the Pi reading is listed separately as "account unknown".
 - After you switch Claude accounts, sessions that were already open stop contributing until you reopen them. This keeps one account's numbers from appearing under another.
 - With several Paseo hosts, install the same version of the plugin on each one. The sidebar compares all of them and shows the newest reading of each limit, for hosts that use the same account. The comparison happens in the app: hosts send each other nothing. A host that goes offline usually still counts with its last reading until you restart the app. On a host with no Claude login, the sidebar shows the accounts of your other hosts, without the email if you turned it off on any connected host that has the account. The card in Paseo's Usage view still shows each host's own reading.
+- If you resume a Codex conversation after signing in to another ChatGPT account, its numbers count for the account that started it, until the new account starts a conversation of its own. Codex's files do not name the account that resumed it.
 - In Paseo's Usage card, "Updated" is when the file was read. "Last collected" is the age that matters.
 - Not included: extra-usage balance, Claude and Pi in a terminal, custom providers, other subscriptions in Pi, and Claude or Pi on Windows. Codex on Windows has not been tested.
 
@@ -78,12 +79,16 @@ The switch covers the Claude provider and any provider that extends it with its 
 
 ## Develop
 
+Requires Node.js 22.18 or later. If the plugin is already installed, remove it first: `paseo plugin remove claude-quota` keeps the saved readings.
+
 ```sh
 npm install
 npm run typecheck
 npm test
-paseo plugin reload claude-quota
+paseo plugin add "$PWD"
 ```
+
+After a change, run `paseo plugin reload claude-quota`.
 
 After editing `server/relay.mjs` or `server/pi-extension.mjs`, run `npm run build:collectors`. Paseo evaluates plugin code from memory, so both are embedded as text and written to the plugin's data directory at run time.
 
@@ -91,4 +96,4 @@ The listing images are rendered from [`artwork/art.html`](artwork/art.html), usi
 
 ## License
 
-[MIT](LICENSE). The Claude and ChatGPT icon files come from [Paseo](https://github.com/getpaseo/paseo) (Apache-2.0), and the font in `artwork/` has its own [license](artwork/fonts/OFL.txt). Claude is a trademark of Anthropic, and ChatGPT and Codex are trademarks of OpenAI. This plugin is not affiliated with either.
+[MIT](LICENSE). The Claude and ChatGPT icon files come from [Paseo](https://github.com/getpaseo/paseo) ([Apache-2.0](shared/ICONS-LICENSE.txt)), and the font in `artwork/` has its own [license](artwork/fonts/OFL.txt). Claude is a trademark of Anthropic, and ChatGPT and Codex are trademarks of OpenAI. This plugin is not affiliated with either.

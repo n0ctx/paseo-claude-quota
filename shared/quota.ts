@@ -17,6 +17,8 @@ export const windowSchema = z.object({
   usedPct: z.number(),
   resetsAt: z.iso.datetime(),
   observedAt: z.iso.datetime(),
+  /** When this number was first seen, for a harness that can write an old one again. */
+  since: z.iso.datetime().optional(),
   /** The period before this one, as last seen. Shows whether the vendor ended it early. */
   replaced: replacedSchema.nullable(),
 });
@@ -42,7 +44,7 @@ export const readingSchema = z.object({
 export type SavedWindow = z.infer<typeof windowSchema>;
 export type Reading = z.infer<typeof readingSchema>;
 
-export interface QuotaWindow extends Omit<SavedWindow, "usedPct" | "resetsAt" | "replaced"> {
+export interface QuotaWindow extends Omit<SavedWindow, "usedPct" | "resetsAt" | "replaced" | "since"> {
   /** Null once the window has reset: another device may already have used the new one. */
   usedPct: number | null;
   resetsAt: string | null;
@@ -57,7 +59,7 @@ export interface Account {
   label: string;
   plan: string | null;
   windows: QuotaWindow[];
-  /** The oldest reading still on screen, so the time shown never overstates freshness. */
+  /** The oldest of the open limits on the whole plan, so the time shown never overstates freshness. */
   collectedAt: string | null;
   limitReached: Reading["limitReached"];
   formatChanged: boolean;
@@ -114,7 +116,7 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
   for (const reading of readings) {
     for (const window of reading.windows) {
       const known = newest.get(window.id);
-      if (!known || time(window.observedAt) > time(known.window.observedAt)) newest.set(window.id, { window, reading });
+      if (!known || supersedes(window, known.window)) newest.set(window.id, { window, reading });
     }
   }
   const completeAt = newestOf(readings, (reading) => reading.completeAt)?.completeAt;
@@ -135,7 +137,7 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
       .find((start) => start !== null) ?? null;
   const windows = shown
     .map(({ window }): QuotaWindow => {
-      const { replaced: _, ...rest } = window;
+      const { replaced: _replaced, since: _since, ...rest } = window;
       return time(window.resetsAt) > now
         ? { ...rest, resetEarlyAt: early(window) }
         : { ...rest, usedPct: null, resetsAt: null, resetEarlyAt: null };
@@ -159,6 +161,17 @@ export function combine(id: string, readings: [Reading, ...Reading[]], now: numb
   };
 }
 
+/** The later one, unless it only repeats a number from before the other was seen in the same period. */
+function supersedes(a: SavedWindow, b: SavedWindow): boolean {
+  if (time(a.observedAt) <= time(b.observedAt)) return outdated(b, a);
+  return !outdated(a, b);
+}
+
+const outdated = (later: SavedWindow, earlier: SavedWindow) =>
+  later.usedPct < earlier.usedPct &&
+  sameReset(later.resetsAt, earlier.resetsAt) &&
+  time(later.since ?? later.observedAt) < time(earlier.observedAt);
+
 const harnessesOf = (readings: Reading[]) => HARNESSES.filter((harness) => readings.some((r) => r.harness === harness));
 
 /** A refusal holds until its reset, or until a later reply brings numbers again. */
@@ -179,8 +192,10 @@ function byLength(a: QuotaWindow, b: QuotaWindow): number {
 }
 
 function collectedAt(windows: QuotaWindow[]): string | null {
-  const open = windows.filter(({ resetsAt }) => resetsAt !== null).map((w) => w.observedAt);
-  if (open.length > 0) return open.sort()[0] ?? null;
+  const open = windows.filter(({ resetsAt }) => resetsAt !== null);
+  // A limit on one model is only reported when that model is used, and shows its own time.
+  const general = open.filter(({ scope }) => scope === null);
+  if (open.length > 0) return (general.length > 0 ? general : open).map((w) => w.observedAt).sort()[0] ?? null;
   return windows.map(({ observedAt }) => observedAt).sort().at(-1) ?? null;
 }
 

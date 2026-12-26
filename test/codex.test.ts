@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -117,6 +117,25 @@ test("a limit that still exists is not taken for a lost one", async () => {
   s.write("a", meta(0), count(1, slot(20)), count(9, slot(20)));
   s.write("b", meta(2), count(5, slot(10, soon, 300), { secondary: slot(20) }));
   assert.deepEqual(await shown(s.home), ["codex:300", "codex:10080"], "old numbers written again list old limits");
+});
+
+test("one damaged date, unreadable folder or large last line does not hide the rest", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(10)), count(2, slot(11, RESET * 1000)), count(3, slot(12, 1e300)));
+  assert.deepEqual((await read(s.home))[0]?.windows.map((w) => [w.usedPct, w.resetsAt.length]), [[10, 24]]);
+  s.write("a", meta(0), count(1, slot(10)), line(2, "response_item", { image: "x".repeat(300_000) }));
+  assert.deepEqual(await used(s.home), { [key("a")]: [10] });
+  const locked = path.join(s.home, "sessions", "2026", "12", "24");
+  mkdirSync(locked, { mode: 0o000 });
+  assert.deepEqual(await used(s.home), { [key("a")]: [10] });
+  chmodSync(locked, 0o700);
+});
+
+test("notes when a number was first seen", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(10)), count(5, slot(10)), count(9, slot(10)));
+  const [window] = (await read(s.home))[0]!.windows;
+  assert.deepEqual([window?.observedAt, window?.since], [at(9), at(1)]);
 });
 
 test("limits with their own name stay apart", async () => {

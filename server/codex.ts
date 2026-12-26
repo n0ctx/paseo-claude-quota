@@ -25,7 +25,13 @@ const metaSchema = z.object({
   creator_user_id: z.string().nullish(),
   forked_from_id: z.string().nullish(),
 });
-const slotSchema = z.object({ used_percent: z.number().min(0), window_minutes: z.number().positive(), resets_at: z.number() });
+/** Seconds. A larger number is another unit, and makes a date that nothing else can read. */
+const MAX_RESET = 1e11;
+const slotSchema = z.object({
+  used_percent: z.number().min(0),
+  window_minutes: z.number().positive(),
+  resets_at: z.number().min(0).max(MAX_RESET),
+});
 const limitsSchema = z.object({
   limit_id: z.string().nullish(),
   plan_type: z.string().nullish(),
@@ -166,7 +172,8 @@ export class CodexQuota {
     let session = this.sessions.get(file);
     if (session && size === session.offset) return [];
     // A shorter file was replaced, so nothing known about it holds.
-    if (!session || size < session.offset) {
+    const isNew = !session || size < session.offset;
+    if (!session || isNew) {
       const first = await firstLine(file, size);
       if (!first) return [];
       session = startSession(home, first);
@@ -179,10 +186,15 @@ export class CodexQuota {
     }
     const observations: Observation[] = [];
     const current = session;
-    current.offset = await readLines(file, current.offset, size, (line) => {
-      const observation = readLine(line, current);
-      if (observation) observations.push(observation);
-    });
+    const readFrom = (offset: number) =>
+      readLines(file, offset, size, (line) => {
+        const observation = readLine(line, current);
+        if (observation) observations.push(observation);
+      });
+    const start = current.offset;
+    current.offset = await readFrom(start);
+    // An image after the last reply can fill the whole tail.
+    if (isNew && start > 0 && observations.length === 0) await readFrom(0);
     return observations;
   }
 
@@ -292,17 +304,19 @@ function readLimits(value: unknown, base: Observation): Observation | null {
   const windows = slots.flatMap((slot) => {
     const parsed = slotSchema.safeParse(slot);
     if (!parsed.success) return [];
-    const { used_percent: usedPct, window_minutes: minutes, resets_at: reset } = parsed.data;
-    const window = {
+    const { used_percent: usedPct, window_minutes: minutes, resets_at: seconds } = parsed.data;
+    const reset = new Date(seconds * 1000).toISOString();
+    const read = {
       ...chatgptWindow(limit ?? "codex", minutes),
       usedPct,
-      resetsAt: new Date(reset * 1000).toISOString(),
+      resetsAt: reset,
       observedAt: base.at,
       replaced: null,
     };
-    const last = base.session.last.get(window.id);
+    const last = base.session.last.get(read.id);
+    const repeated = last !== undefined && last.usedPct === usedPct && sameReset(last.resetsAt, reset);
+    const window: SavedWindow = { ...read, since: repeated ? (last.since ?? last.observedAt) : base.at };
     base.session.last.set(window.id, window);
-    const repeated = last !== undefined && last.usedPct === usedPct && sameReset(last.resetsAt, window.resetsAt);
     return [{ window, repeated }];
   });
   // Codex reports a plan's own limits together. A limit on one model comes separately.
@@ -314,12 +328,26 @@ const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === 
 const isSession = (name: string) => /(?:^|[\\/])rollout-[^\\/]+\.jsonl$/.test(name);
 const sessionsDir = (home: string) => path.join(home, "sessions");
 
+/** Codex sorts its sessions into year, month and day. */
+const MAX_DEPTH = 4;
+
+/** One folder at a time, so that one which cannot be read does not hide the others. */
+async function sessionFiles(directory: string, depth = 0): Promise<string[]> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
+  const found = await Promise.all(
+    entries.map((entry) => {
+      const file = path.join(directory, entry.name);
+      if (isSession(entry.name)) return [file];
+      return depth < MAX_DEPTH && (entry.isDirectory() || entry.isSymbolicLink()) ? sessionFiles(file, depth + 1) : [];
+    }),
+  );
+  return found.flat();
+}
+
 async function recentFiles(home: string, now: number) {
-  const directory = sessionsDir(home);
-  const names = await readdir(directory, { recursive: true }).catch(() => []);
+  const names = await sessionFiles(sessionsDir(home));
   const files = await Promise.all(
-    names.filter(isSession).map(async (name) => {
-      const file = path.join(directory, name);
+    names.map(async (file) => {
       const info = await stat(file).catch(() => null);
       return info && now - info.mtimeMs < LOOK_BACK_MS ? [{ file, home, modifiedAt: info.mtimeMs }] : [];
     }),

@@ -64,7 +64,7 @@ export default {
     builtInOff: "对新的 Claude 会话已关闭。已经打开的会话，在重新打开之前仍可能让 Paseo 向 Anthropic 查询。",
     builtInActive: "已开启。Paseo 会读取你的 Claude Code 登录，向 Anthropic 查询额度，并在使用情况页面显示自己的 Claude 卡片。",
     builtInHint: "开或关都不影响 Quota。这个开关会在这台主机的 Claude 命令里加上或去掉 --setting-sources，取值和 Paseo 本来就传的一样。",
-    builtInCustom: "这台主机的 Claude 命令或环境变量让它保持关闭，这里没有可切换的内容。",
+    builtInCustom: "已关闭。这台主机的 Claude 命令或环境变量让它保持关闭，这里没有可切换的内容。",
     builtInUsageOff:
       "没有在运行，因为 Paseo 的使用情况功能关着。一旦打开使用情况，它就会读取你的 Claude Code 登录并查询 Anthropic。",
     claudeDisabled: "Claude 提供商被停用时，只有关掉使用情况功能才能停止它。",

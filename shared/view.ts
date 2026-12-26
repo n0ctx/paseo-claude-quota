@@ -98,8 +98,9 @@ function signedInSection(groups: Group[]): Found {
 function newestSection(groups: Group[]): Found {
   const known = groups.filter(({ account }) => account.windows.length > 0 || account.limitReached).sort(newestFirst);
   const own = known.filter((group) => group.own);
-  const candidates = own.length > 0 ? own : known;
-  const open = candidates.filter(({ account }) => hasOpenWindow(account) || account.limitReached);
-  const accounts = (open.length > 0 ? open : candidates.slice(0, 1)).map(({ account }) => account);
-  return { accounts, borrowed: own.length === 0 && accounts.length > 0, current: accounts[0] ?? null };
+  const isOpen = ({ account }: Group) => hasOpenWindow(account) || account.limitReached !== null;
+  // What this host knew before a reset says less than what another host knows now.
+  const shown = [own.filter(isOpen), known.filter(isOpen), own.slice(0, 1), known.slice(0, 1)].find((groups) => groups.length > 0) ?? [];
+  const accounts = shown.map(({ account }) => account);
+  return { accounts, borrowed: shown.length > 0 && !shown.some((group) => group.own), current: accounts[0] ?? null };
 }

@@ -64,7 +64,7 @@ export default {
     builtInOff: "Off for new Claude sessions. Ones already open can still let Paseo query Anthropic until you reopen them.",
     builtInActive: "On. Paseo reads your Claude Code login and queries Anthropic, and shows its own Claude card in Usage.",
     builtInHint: "Quota works either way. The switch adds or removes --setting-sources in this host's Claude command, with the value Paseo already passes.",
-    builtInCustom: "The Claude command or environment on this host keeps it off, so there is nothing to switch here.",
+    builtInCustom: "Off. The Claude command or environment on this host keeps it that way, so there is nothing to switch here.",
     builtInUsageOff:
       "Idle, because Usage is off in Paseo. It would read your Claude Code login and query Anthropic if you turned Usage on.",
     claudeDisabled: "While the Claude provider is disabled, only turning off Usage stops it.",

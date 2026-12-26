@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -179,12 +180,12 @@ test("wraps only sessions it can collect from", () => {
   const data = temp();
   const request = { provider: "claude", purpose: "interactive" } as const;
   const wrap = collectorWrap(request, data, ALL, "darwin");
-  assert.equal(wrap?.[0], "/usr/bin/env");
-  assert.ok(existsSync(wrap![3]!));
-  const relay = readFileSync(wrap![3]!, "utf8");
-  writeFileSync(wrap![3]!, "");
+  assert.equal(wrap?.[0], "/bin/sh");
+  assert.ok(existsSync(wrap![4]!));
+  const relay = readFileSync(wrap![4]!, "utf8");
+  writeFileSync(wrap![4]!, "");
   collectorWrap(request, data, ALL, "darwin");
-  assert.equal(readFileSync(wrap![3]!, "utf8"), relay, "a damaged relay is replaced");
+  assert.equal(readFileSync(wrap![4]!, "utf8"), relay, "a damaged relay is replaced");
   assert.equal(collectorWrap(request, data, { ...ALL, "claude-code": false }, "darwin"), undefined);
   const pi = collectorWrap({ ...request, provider: "pi" }, data, ALL, "darwin")!;
   assert.equal(pi[0], "/bin/sh");
@@ -197,6 +198,36 @@ test("wraps only sessions it can collect from", () => {
   const file = path.join(temp(), "file");
   writeFileSync(file, "");
   assert.equal(collectorWrap(request, path.join(file, "data"), ALL, "darwin"), undefined);
+});
+
+test("a Claude session starts without the relay when a file it needs has gone", () => {
+  const data = path.join(temp(), "données 1");
+  const wrap = collectorWrap({ provider: "claude", purpose: "interactive" }, data, ALL)!;
+  const run = (change: Record<number, string> = {}) => {
+    const [program, ...args] = [...wrap.map((part, index) => change[index] ?? part), "/bin/sh", "-c", 'printf "%s|" "$ELECTRON_RUN_AS_NODE" "$@"; exit 7', "sh", "a b", "$HOME"];
+    const { status, stdout } = spawnSync(program!, args, { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: temp() } });
+    return [status, stdout];
+  };
+  assert.deepEqual(run(), [7, "|a b|$HOME|"], "with the relay");
+  assert.deepEqual(run({ 3: "/gone/node" }), [7, "|a b|$HOME|"]);
+  rmSync(data, { recursive: true });
+  assert.deepEqual(run(), [7, "|a b|$HOME|"]);
+});
+
+test("a refusal before any numbers is not reported as no data", () => {
+  const refused = chatgpt({ windows: [], limitReached: { at: at(-5), resetsAt: null } });
+  const [account] = listAccounts("chatgpt", { readings: [refused], harnesses: ALL, showEmail: true }, NOW);
+  const made = toReport("chatgpt", account!, HOUR, NOW);
+  assert.deepEqual(made.status === "available" && [made.observedAt, made.details?.map((d) => d.id)], [at(-5), ["collected", "limit"]]);
+});
+
+test("a limit on one model shows its own age", () => {
+  const [main] = chatgpt({}).windows;
+  const mini = { ...main!, id: "codex_mini:10080", scope: "Codex Mini", observedAt: at(-2880) };
+  const [account] = listAccounts("chatgpt", { readings: [chatgpt({ windows: [main!, mini] })], harnesses: ALL, showEmail: true }, NOW);
+  assert.equal(account?.collectedAt, at(-5));
+  const made = toReport("chatgpt", account!, HOUR, NOW);
+  assert.deepEqual(made.status === "available" && made.details?.map((d) => [d.id, d.tone]), [["collected", "default"], ["collected-codex_mini:10080", "warning"]]);
 });
 
 test("prunes readings older than 30 days by what they say, not by the file's date", async () => {
@@ -277,6 +308,7 @@ test("formats values for the sidebar", () => {
   const minutes = (count: number) => count * 60_000;
   assert.deepEqual([12, 60, 118, 1440, 5000].map((m) => formatDuration(minutes(m), english)), ["12m", "1h", "1h 58m", "1d", "3d 11h"]);
   assert.deepEqual([null, 0, 40.6].map((pct) => formatPct(pct)), ["—", "0%", "41%"]);
+  assert.deepEqual([99.6, 100].map((pct) => [formatPct(pct), formatPct(pct, "left")]), [["99%", "1%"], ["100%", "0%"]]);
   assert.deepEqual([69, 70, 90, 91].map(toneFor), ["ok", "warning", "warning", "danger"]);
   assert.match(formatReset(at(118), NOW, english), /^Resets in 1h 58m · /);
   assert.match(formatReset(at(3 * 1440), NOW, english), / · Mon /);

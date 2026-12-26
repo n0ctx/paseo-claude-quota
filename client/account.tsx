@@ -52,11 +52,14 @@ export function Meter({
 
 function WindowSection({
   window,
+  collectedAt,
   now,
   display,
   theme,
 }: {
   window: QuotaWindow;
+  /** The time shown for the account. A limit that is older says so itself. */
+  collectedAt: string | null;
   now: number;
   display: Display;
   theme: Theme;
@@ -65,11 +68,12 @@ function WindowSection({
   const { t } = language;
   const { usedPct } = window;
   const { sm = 13, lg = 17 } = theme.fontSize ?? {};
-  const { foreground, foregroundMuted } = theme.colors;
+  const { foreground, foregroundMuted, statusWarning } = theme.colors;
+  const old = window.observedAt < (collectedAt ?? "") && isStale(window.observedAt, now, STALE_AFTER_MS[display.staleAfter]);
   return (
     <View style={{ gap: 7 }}>
-      <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between" }}>
-        <Text style={{ color: foreground, fontSize: sm }}>{longName(window, t)}</Text>
+      <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <Text style={{ flexShrink: 1, color: foreground, fontSize: sm }}>{longName(window, t)}</Text>
         <Text style={{ color: foreground, fontSize: lg, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
           {formatPct(usedPct, display.measure)}
           {usedPct === null ? null : (
@@ -87,6 +91,9 @@ function WindowSection({
         <Text style={{ color: foregroundMuted, fontSize: sm }}>
           {t("resetEarly", { time: formatMoment(window.resetEarlyAt, now, language) })}
         </Text>
+      ) : null}
+      {old ? (
+        <Text style={{ color: statusWarning, fontSize: sm }}>{formatCollected(window.observedAt, now, language)}</Text>
       ) : null}
     </View>
   );
@@ -173,15 +180,17 @@ export function AccountSection({
         {source ? <Text style={{ color: foregroundMuted, fontSize: sm }}>{source}</Text> : null}
       </View>
       {account.windows.map((window) => (
-        <WindowSection key={window.id} window={window} now={now} display={display} theme={theme} />
+        <WindowSection key={window.id} window={window} collectedAt={collectedAt} now={now} display={display} theme={theme} />
       ))}
       {refused ? (
         <Notice theme={theme} text={t("limitReached", { time: formatMoment(limitReached.at, now, language) })} />
       ) : null}
       {account.formatChanged ? <Notice theme={theme} text={t(`formatChanged.${subscription}`)} /> : null}
-      <Text style={{ color: stale ? statusWarning : foregroundMuted, fontSize: sm }}>
-        {collectedAt ? formatCollected(collectedAt, now, language) : t(`noData.${subscription}`)}
-      </Text>
+      {collectedAt || !refused ? (
+        <Text style={{ color: stale ? statusWarning : foregroundMuted, fontSize: sm }}>
+          {collectedAt ? formatCollected(collectedAt, now, language) : t(`noData.${subscription}`)}
+        </Text>
+      ) : null}
     </View>
   );
 }

@@ -48,7 +48,8 @@ function toWindows(limit, slots, observedAt = new Date().toISOString()) {
   for (const slot of slots) {
     const { used_percent: used, window_minutes: minutes, reset_at: reset } = slot ?? {};
     if (![used, minutes, reset].every(Number.isFinite) || used < 0 || minutes <= 0) continue;
-    if (reset * 1000 <= Date.now()) continue;
+    // Seconds. A larger number is another unit, and makes a date the plugin cannot read back.
+    if (reset * 1000 <= Date.now() || reset > 1e11) continue;
     windows[`${limit}:${minutes}`] = { usedPct: used, resetsAt: iso(reset), observedAt };
   }
   return windows;
@@ -84,7 +85,7 @@ function fromHeaders(headers) {
 function fromError(data) {
   const error = data.error ?? data;
   if ((error.type ?? error.code) !== "usage_limit_reached" && error.code !== "usage_limit_reached") return null;
-  const resetsAt = Number.isFinite(error.resets_at) ? iso(error.resets_at) : null;
+  const resetsAt = error.resets_at > 0 && error.resets_at <= 1e11 ? iso(error.resets_at) : null;
   return { plan: error.plan_type, windows: {}, unreadable: false, limitReached: { at: new Date().toISOString(), resetsAt } };
 }
 
