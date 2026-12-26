@@ -1,16 +1,32 @@
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
+const LIMITS_BEFORE_2: Record<string, string> = { five_hour: "shortest", seven_day: "longest" };
+
 export const displaySettings = defineSettings({
   id: "display",
   scope: "host",
-  version: 1,
+  version: 2,
   schema: z.object({
-    sidebarLimits: z.enum(["both", "five_hour", "seven_day"]).default("both"),
+    /** An account with one limit shows it whatever this says. */
+    sidebarLimits: z.enum(["both", "shortest", "longest"]).default("both"),
     measure: z.enum(["used", "left"]).default("used"),
     staleAfter: z.enum(["30m", "1h", "3h", "12h"]).default("1h"),
     showEmail: z.boolean().default(true),
+    /** Off stops collecting from the harness as well as showing it. */
+    harnesses: z
+      .object({
+        "claude-code": z.boolean().default(true),
+        codex: z.boolean().default(true),
+        pi: z.boolean().default(true),
+      })
+      .prefault({}),
   }),
+  migrate: (values) => {
+    const saved = z.record(z.string(), z.unknown()).parse(values);
+    const limits = String(saved.sidebarLimits ?? "both");
+    return { ...saved, sidebarLimits: LIMITS_BEFORE_2[limits] ?? limits };
+  },
 });
 
 export type Display = z.infer<typeof displaySettings.schema>;

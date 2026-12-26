@@ -1,69 +1,83 @@
 import {
+  hashAccountKey,
   toneFromUsedPct,
   unavailable,
-  windowFromUsedPct,
+  windowFromReportedDuration,
   type UsageAccount,
   type UsageDetail,
   type UsageReport,
   type UsageScope,
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
-import type { AccountQuota } from "../shared/snapshot.ts";
-import {
-  listAccounts,
-  readAccount,
-  readSignedInAccount,
-  usesOtherCredentials,
-} from "./accounts.ts";
+import { combine, type Account, type Harness, type Subscription } from "../shared/quota.ts";
+import { viewQuota, type HostReadings } from "../shared/view.ts";
 
-export const NO_DATA_YET = "No data yet. It appears after Claude's next reply in Paseo.";
-
-/** Names match Paseo's built-in Claude card. */
-const WINDOW_NAMES = {
-  five_hour: { id: "five_hour", label: "Session", shortLabel: "5h", durationSeconds: 5 * 3600 },
-  seven_day: { id: "weekly", label: "Weekly", shortLabel: "wk", durationSeconds: 7 * 86_400 },
+export const PRODUCTS: Record<Subscription, { name: string; noData: string; formatChanged: string }> = {
+  claude: {
+    name: "Claude",
+    noData: "No data yet. It appears after Claude's next reply in Paseo.",
+    formatChanged: "Changed in Claude Code",
+  },
+  chatgpt: {
+    name: "ChatGPT",
+    noData: "No data yet. It appears after the next reply in Codex, or in Pi with a ChatGPT login.",
+    formatChanged: "Changed by OpenAI",
+  },
 };
+const HARNESS_NAMES: Record<Harness, string> = { "claude-code": "Claude", codex: "Codex", pi: "Pi" };
 
 export const inputSchema = z.object({ accountKey: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
 
-export async function discover(
-  scope: UsageScope,
-  dataDir: string,
-  env: NodeJS.ProcessEnv = process.env,
-  showEmail = true,
-): Promise<UsageAccount[]> {
-  const toUsageAccount = (key: string, email: string): UsageAccount => ({
-    key,
-    label: showEmail ? email : "Claude",
-    harness: "Claude",
-    provider: "claude",
-    input: { accountKey: key },
-  });
-  if (scope.kind === "global") {
-    const accounts = await listAccounts(dataDir, await readSignedInAccount(env));
-    return accounts.map(({ key, label }) => toUsageAccount(key, label));
-  }
-  if (scope.provider !== "claude" || usesOtherCredentials(scope.env)) return [];
-  const signedIn = await readSignedInAccount(scope.env);
-  return signedIn ? [toUsageAccount(signedIn.key, signedIn.label)] : [];
+/** Paseo needs a key for every account, also for one whose identity the harness does not give. */
+const usageKey = ({ key, id }: Account) => key ?? hashAccountKey(id);
+
+/** This host's accounts on one subscription. */
+export function listAccounts(subscription: Subscription, host: HostReadings, now = Date.now()): Account[] {
+  return viewQuota(host, [host], now).find((section) => section.subscription === subscription)?.accounts ?? [];
 }
 
-export async function fetchReport(
-  input: unknown,
-  dataDir: string,
-  staleAfterMs: number,
-): Promise<UsageReport> {
-  const account = await readAccount(dataDir, inputSchema.parse(input).accountKey);
-  return toReport(account, staleAfterMs);
+export function toUsageAccount(account: Account): UsageAccount {
+  const { name } = PRODUCTS[account.subscription];
+  return {
+    key: usageKey(account),
+    label: account.label || (account.key ? (account.plan ?? name) : `${account.plan ?? name} in ${HARNESS_NAMES[account.harnesses[0]!]}`),
+    harness: account.harnesses[0] ? HARNESS_NAMES[account.harnesses[0]] : name,
+    provider: account.subscription === "claude" ? "claude" : "openai",
+    input: { accountKey: usageKey(account) },
+  };
+}
+
+/** The ChatGPT account a session most likely spends. Paseo asks this for sessions of every kind. */
+export function chatgptSessionAccount(
+  scope: Extract<UsageScope, { kind: "session" }>,
+  accounts: Account[],
+  codexAccount: string | null,
+): Account | undefined {
+  if (scope.provider === "codex") return codexAccount ? accounts.find(({ key }) => key === codexAccount) : undefined;
+  if (scope.provider === "pi" && scope.model?.startsWith("openai-codex/")) {
+    return accounts.find(({ harnesses }) => harnesses.includes("pi"));
+  }
+  return undefined;
+}
+
+export function report(subscription: Subscription, host: HostReadings, input: unknown, staleAfterMs: number, now = Date.now()): UsageReport {
+  const { accountKey } = inputSchema.parse(input);
+  const listed = listAccounts(subscription, host, now).find((candidate) => usageKey(candidate) === accountKey);
+  // A session can use an account that is not signed in by default, so it may not be listed.
+  const [first, ...rest] = host.readings.filter((r) => r.subscription === subscription && r.key === accountKey && host.harnesses[r.harness]);
+  const account = listed ?? (first ? combine(accountKey, [first, ...rest], now) : null);
+  return toReport(subscription, account, staleAfterMs, now);
 }
 
 export function toReport(
-  account: AccountQuota | null,
+  subscription: Subscription,
+  account: Account | null,
   staleAfterMs: number,
   now = Date.now(),
 ): UsageReport {
+  const product = PRODUCTS[subscription];
   if (!account || account.windows.length === 0 || !account.collectedAt) {
-    return unavailable({ kind: "no_quota", detail: NO_DATA_YET });
+    return unavailable({ kind: "no_quota", detail: product.noData });
   }
   const details: UsageDetail[] = [
     {
@@ -73,22 +87,29 @@ export function toReport(
       tone: now - Date.parse(account.collectedAt) > staleAfterMs ? "warning" : "default",
     },
   ];
+  if (account.limitReached) {
+    details.push({ id: "limit", label: "Limit reached", value: formatTime(account.limitReached.at), tone: "danger" });
+  }
   if (account.formatChanged) {
-    details.push({ id: "format", label: "Quota format", value: "Changed in Claude Code", tone: "warning" });
+    details.push({ id: "format", label: "Quota format", value: product.formatChanged, tone: "warning" });
   }
   return {
     status: "available",
     ...(account.plan ? { planLabel: account.plan } : {}),
     observedAt: account.collectedAt,
-    windows: account.windows.map((window) =>
-      windowFromUsedPct({
-        ...WINDOW_NAMES[window.id],
-        summary: true,
+    windows: account.windows.map((window) => {
+      const named = windowFromReportedDuration({
+        durationSeconds: window.durationSeconds,
+        ...(window.scope ? { scope: { id: window.id, label: window.scope } } : {}),
+        unknown: { id: window.id, label: "Limit", shortLabel: "" },
         utilizationPct: window.usedPct,
         resetsAt: window.resetsAt,
+        summary: window.scope === null,
         tone: toneFromUsedPct(window.usedPct),
-      }),
-    ),
+      });
+      // The name on Paseo's own Claude card.
+      return subscription === "claude" && window.id === "five_hour" ? { ...named, label: "Session" } : named;
+    }),
     details,
   };
 }

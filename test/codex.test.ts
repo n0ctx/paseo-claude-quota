@@ -1,0 +1,169 @@
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { hashAccountKey } from "@getpaseo/plugin/server/usage";
+import { CodexQuota, watchCodex } from "../server/codex.ts";
+
+const START = Date.now() - 3_600_000;
+const at = (second: number) => new Date(START + second * 1000).toISOString();
+const RESET = Math.floor(START / 1000) + 5 * 86_400;
+const key = (account: string, user = "u") => hashAccountKey(`${account}:${user}`);
+
+const line = (second: number, type: string, payload: object) => `${JSON.stringify({ timestamp: at(second), type, payload })}\n`;
+const meta = (second: number, change: object = {}) =>
+  line(second, "session_meta", { id: "own", timestamp: at(second), model_provider: "openai", creator_account_id: "a", creator_user_id: "u", ...change });
+const slot = (used_percent: number, resets_at = RESET, window_minutes = 10_080) => ({ used_percent, window_minutes, resets_at });
+const count = (second: number, primary: object | null, change: object = {}) =>
+  line(second, "event_msg", { type: "token_count", info: null, rate_limits: { limit_id: "codex", primary, secondary: null, plan_type: "plus", ...change } });
+const refused = (second: number) => line(second, "event_msg", { type: "task_complete", error: { message: "private", codex_error_info: "usage_limit_exceeded" } });
+
+function setup() {
+  const home = mkdtempSync(path.join(tmpdir(), "codex-"));
+  const directory = path.join(home, "sessions", "2026", "12", "25");
+  mkdirSync(directory, { recursive: true });
+  const file = (name: string) => path.join(directory, `rollout-${name}.jsonl`);
+  return { home, file, write: (name: string, ...lines: string[]) => writeFileSync(file(name), lines.join("")) };
+}
+async function read(home: string, quota = new CodexQuota()) {
+  await quota.scan([home]);
+  return quota.readings();
+}
+const used = async (home: string) =>
+  Object.fromEntries((await read(home)).map((r) => [r.key, r.windows.map((w) => w.usedPct)]));
+
+test("reads account, plan, limits and resets", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(20)), count(2, slot(31.5), { secondary: slot(4, RESET, 300), plan_type: "prolite" }));
+  const [reading, ...rest] = await read(s.home);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([reading?.key, reading?.plan, reading?.subscription, reading?.harness], [key("a"), "ChatGPT Pro Lite", "chatgpt", "codex"]);
+  assert.deepEqual(reading?.windows.map((w) => [w.id, w.durationSeconds, w.scope, w.usedPct, w.resetsAt, w.observedAt]), [
+    ["codex:10080", 604_800, null, 31.5, new Date(RESET * 1000).toISOString(), at(2)],
+    ["codex:300", 18_000, null, 4, new Date(RESET * 1000).toISOString(), at(2)],
+  ]);
+});
+
+test("two people in one workspace are two accounts", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(20)));
+  s.write("b", meta(2, { creator_user_id: "v" }), count(3, slot(70)));
+  assert.deepEqual(await used(s.home), { [key("a")]: [20], [key("a", "v")]: [70] });
+});
+
+test("null means not reported, and a refusal keeps the last number", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(98)), count(2, null, { limit_id: "premium", plan_type: null }), refused(3));
+  const [reading] = await read(s.home);
+  assert.deepEqual(reading?.windows.map((w) => w.usedPct), [98]);
+  assert.deepEqual([reading?.plan, reading?.limitReached, reading?.formatChanged], ["ChatGPT Plus", { at: at(3), resetsAt: null }, false]);
+});
+
+test("an old number written again does not replace a newer one, but a real drop does", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(40)), count(20, slot(40, RESET + 1)));
+  s.write("b", meta(2), count(10, slot(60)));
+  assert.deepEqual(await used(s.home), { [key("a")]: [60] });
+  s.write("c", meta(2), count(5, slot(50)), count(30, slot(3)));
+  assert.deepEqual(await used(s.home), { [key("a")]: [3] });
+});
+
+test("limits with their own name stay apart", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(40)), count(2, slot(5), { limit_id: "codex_mini" }));
+  assert.deepEqual((await read(s.home))[0]?.windows.map((w) => [w.id, w.scope]), [["codex:10080", null], ["codex_mini:10080", "Codex Mini"]]);
+});
+
+test("a fork counts from where its own part starts", async () => {
+  const s = setup();
+  const fork = meta(0, { forked_from_id: "parent" });
+  const applied = (thread_id: string) => line(2, "event_msg", { type: "thread_settings_applied", thread_id });
+  s.write("a", fork, applied("parent"), count(1, slot(10)));
+  assert.deepEqual(await used(s.home), {});
+  s.write("a", fork, applied("parent"), count(1, slot(10)), applied("own"), count(3, slot(30)));
+  assert.deepEqual(await used(s.home), { [key("a")]: [30] });
+});
+
+test("an older session may run on the account that signed in later", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(10)), count(20, slot(80)));
+  s.write("b", meta(10, { creator_account_id: "b" }), count(11, slot(50)));
+  const quota = new CodexQuota();
+  const readings = await read(s.home, quota);
+  assert.deepEqual(Object.fromEntries(readings.map((r) => [r.key, r.windows[0]?.usedPct])), { [key("a")]: 10, [key("b")]: 50, null: 80 });
+  assert.equal(quota.currentAccount(s.home), key("b"));
+  assert.equal(quota.currentAccount("/elsewhere"), null);
+});
+
+test("ignores other providers, chat that quotes the format, and old files", async () => {
+  const s = setup();
+  s.write("a", meta(0, { model_provider: "mine" }), count(1, slot(10)));
+  s.write("b", meta(0), line(1, "response_item", { type: "message", text: count(1, slot(99)), rate_limits: { primary: slot(99) } }));
+  s.write("c", meta(0), count(1, slot(10)));
+  utimesSync(s.file("c"), new Date(), new Date(Date.now() - 8 * 86_400_000));
+  writeFileSync(path.join(s.home, "sessions", "notes.jsonl"), meta(0) + count(1, slot(10)));
+  assert.deepEqual(await used(s.home), {});
+});
+
+test("flags a new format and clears the flag", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(10)), count(2, { percent: 11 }));
+  const [reading] = await read(s.home);
+  assert.deepEqual([reading?.formatChanged, reading?.windows[0]?.usedPct], [true, 10]);
+  appendFileSync(s.file("a"), count(3, slot(12)));
+  assert.equal((await read(s.home))[0]?.formatChanged, false);
+});
+
+test("reads only what is added, and waits for a line to be complete", async () => {
+  const s = setup();
+  const quota = new CodexQuota();
+  let changes = 0;
+  quota.onChange(() => changes++);
+  s.write("a", meta(0), line(0, "x", { text: "é".repeat(3_000_000) }), count(1, slot(10)));
+  const now = async () => (await read(s.home, quota))[0]?.windows[0]?.usedPct;
+  assert.equal(await now(), 10);
+  const next = count(2, slot(11));
+  appendFileSync(s.file("a"), next.slice(0, 50));
+  assert.equal(await now(), 10);
+  appendFileSync(s.file("a"), next.slice(50));
+  assert.equal(await now(), 11);
+  assert.equal(await now(), 11);
+  assert.equal(changes, 2);
+  s.write("a", meta(0), count(3, slot(12)));
+  assert.equal(await now(), 12, "a replaced file is read again");
+});
+
+test("deleted readings do not come back from the files", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(10)));
+  const quota = new CodexQuota();
+  assert.equal((await read(s.home, quota)).length, 1);
+  await quota.ignore(START + 1000);
+  assert.equal((await read(s.home, quota)).length, 0);
+  const restarted = new CodexQuota();
+  await restarted.ignore(START + 1000);
+  assert.equal((await read(s.home, restarted)).length, 0);
+  appendFileSync(s.file("a"), count(2, slot(11)));
+  assert.equal((await read(s.home, restarted)).length, 1);
+});
+
+test("follows a session while Codex writes, and survives a missing folder", async () => {
+  const s = setup();
+  const quota = new CodexQuota();
+  const stop = watchCodex(quota, [s.home, path.join(s.home, "missing")]);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  s.write("a", meta(0), count(1, slot(10)));
+  await new Promise<void>((resolve) => quota.onChange(resolve));
+  assert.equal(quota.readings()[0]?.windows[0]?.usedPct, 10);
+  stop();
+});
+
+test("starts quickly with thousands of session files", async () => {
+  const s = setup();
+  const filler = line(0, "response_item", { text: "x".repeat(20_000) });
+  for (let i = 0; i < 5000; i++) s.write(String(i), meta(0), ...(i % 10 ? [] : [filler, filler]), count(1 + i / 10, slot(10 + i / 100)));
+  const started = performance.now();
+  assert.equal((await read(s.home))[0]?.windows.length, 1);
+  assert.ok(performance.now() - started < 1500, `took ${performance.now() - started} ms`);
+});

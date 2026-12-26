@@ -1,21 +1,24 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 import { formatCollected, formatDuration, formatPct, formatReset, formatRowValue, isStale, toneFor, type Language } from "../client/format.ts";
 import en from "../client/locales/en.ts";
-import { withNewest } from "../client/newest.ts";
 import { allReadings, onReadings, ownReading, watchReadings } from "../client/readings.ts";
 import zhCN from "../client/locales/zh-CN.ts";
-import { deleteAccounts, listAccounts, pruneAccounts, readAccount, readBuiltIn, readSnapshot } from "../server/accounts.ts";
-import { relayWrap } from "../server/launch.ts";
-import { discover, NO_DATA_YET, toReport } from "../server/usage.ts";
+import { readBuiltIn } from "../server/claude.ts";
+import { collectorWrap } from "../server/launch.ts";
+import { codexHomes, readReadings, readSnapshot } from "../server/snapshot.ts";
+import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readSavedReadings } from "../server/store.ts";
+import { chatgptSessionAccount, listAccounts, PRODUCTS, report, toReport, toUsageAccount } from "../server/usage.ts";
 import { watchSnapshot } from "../server/watch.ts";
 import { commandChanges, isolatedCommand, sharedCommand } from "../shared/launch-command.ts";
-import { defaultDisplay, fallbackDisplay, STALE_AFTER_MS } from "../shared/settings.ts";
-import { collectedAt, type AccountQuota, type Snapshot } from "../shared/snapshot.ts";
+import { defaultDisplay, displaySettings, fallbackDisplay, STALE_AFTER_MS } from "../shared/settings.ts";
+import type { Reading } from "../shared/quota.ts";
+import type { Snapshot } from "../shared/snapshot.ts";
+import type { HostReadings } from "../shared/view.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
@@ -32,6 +35,8 @@ function language(locale: string, messages: object): Language {
   };
 }
 const english = language("en", en);
+const ALL = { "claude-code": true, codex: true, pi: true };
+const NO_CODEX = { readings: (): Reading[] => [] };
 const temp = () => mkdtempSync(path.join(tmpdir(), "plugin-"));
 
 function save(dataDir: string, key: string, fiveReset: number, sevenReset: number) {
@@ -61,63 +66,83 @@ function home(id: string) {
   return directory;
 }
 
+async function hostAt(dataDir: string, HOME: string, showEmail = true): Promise<HostReadings> {
+  return { readings: await readReadings(dataDir, NO_CODEX, { HOME }), harnesses: ALL, showEmail };
+}
+const claudeAccounts = async (dataDir: string, HOME: string) => listAccounts("claude", await hostAt(dataDir, HOME), NOW);
+
 test("a window past its reset shows no value, and its age no longer counts", async () => {
   const data = temp();
   save(data, A, -1, 600);
-  const account = await readAccount(data, A, NOW);
-  assert.deepEqual(account?.windows, [
-    { id: "five_hour", usedPct: null, resetsAt: null, observedAt: at(-90) },
-    { id: "seven_day", usedPct: 17, resetsAt: at(600), observedAt: at(-5) },
-  ]);
+  const [account] = await claudeAccounts(data, home("a"));
+  assert.deepEqual(account?.windows.map((w) => [w.id, w.usedPct, w.resetsAt]), [["five_hour", null, null], ["seven_day", 17, at(600)]]);
   assert.equal(account?.collectedAt, at(-5));
 });
 
 test("lists the signed-in account first, and others only while a window is open", async () => {
   const data = temp();
+  const keys = async (HOME: string) => (await claudeAccounts(data, HOME)).map((account) => account.key);
+  const [signedIn, signedOut] = [home("a"), temp()];
   save(data, B, 60, 600);
-  const signedIn = { key: A, label: "a" };
-  assert.deepEqual((await listAccounts(data, signedIn, NOW)).map((a) => a.key), [A, B]);
+  assert.deepEqual(await keys(signedIn), [A, B]);
+  assert.deepEqual(await keys(signedOut), [B]);
   save(data, B, -60, -1);
-  assert.deepEqual((await listAccounts(data, signedIn, NOW)).map((a) => a.key), [A]);
-  assert.deepEqual(await listAccounts(data, null, NOW), []);
-  save(data, B, 60, 600);
-  assert.deepEqual((await listAccounts(data, signedIn, NOW)).map((a) => a.signedIn), [true, false]);
-  assert.deepEqual((await listAccounts(data, null, NOW)).map((a) => a.signedIn), [false]);
+  assert.deepEqual(await keys(signedIn), [A]);
+  assert.deepEqual(await keys(signedOut), []);
 });
 
 test("report: values, first run, stale, and warnings", async () => {
   const data = temp();
   save(data, A, 60, 600);
-  const account = (await readAccount(data, A, NOW))!;
-  const report = toReport(account, HOUR, NOW);
-  assert.equal(report.status, "available");
-  if (report.status !== "available") return;
-  assert.deepEqual(report.windows.map((w) => [w.id, w.usedPct, w.resetsAt]), [
-    ["five_hour", 41, at(60)],
-    ["weekly", 17, at(600)],
+  const [account] = await claudeAccounts(data, home("a"));
+  const made = toReport("claude", account!, HOUR, NOW);
+  assert.equal(made.status, "available");
+  if (made.status !== "available") return;
+  // Paseo keeps pinned windows by ID, so these never change.
+  assert.deepEqual(made.windows.map((w) => [w.id, w.label, w.usedPct, w.resetsAt]), [
+    ["five_hour", "Session", 41, at(60)],
+    ["weekly", "Weekly", 17, at(600)],
   ]);
-  assert.equal(report.observedAt, at(-90));
-  assert.deepEqual(report.details?.map((d) => [d.id, d.tone]), [["collected", "warning"]]);
-  const warned = toReport({ ...account, formatChanged: true }, HOUR, NOW);
-  assert.deepEqual(warned.status === "available" && warned.details?.map((d) => d.id), ["collected", "format"]);
-  assert.deepEqual(toReport(null, HOUR, NOW), {
+  assert.equal(made.observedAt, at(-90));
+  assert.deepEqual(made.details?.map((d) => [d.id, d.tone]), [["collected", "warning"]]);
+  const warned = toReport("claude", { ...account!, formatChanged: true, limitReached: { at: at(-1), resetsAt: null } }, HOUR, NOW);
+  assert.deepEqual(warned.status === "available" && warned.details?.map((d) => d.id), ["collected", "limit", "format"]);
+  assert.deepEqual(toReport("claude", null, HOUR, NOW), {
     status: "unavailable",
-    problem: { kind: "no_quota", detail: NO_DATA_YET },
+    problem: { kind: "no_quota", detail: PRODUCTS.claude.noData },
   });
 });
 
-test("discovery: global, session, and sessions on other credentials", async () => {
+test("a report finds an account that is not the signed-in one", async () => {
   const data = temp();
-  const HOME = home("a");
-  const session = (provider: string, env: Record<string, string>) =>
-    discover({ kind: "session", provider, env }, data);
-  assert.deepEqual((await discover({ kind: "global" }, data, { HOME })).map((a) => a.key), [A]);
-  assert.deepEqual(await discover({ kind: "global" }, data, { HOME: temp() }), []);
-  assert.deepEqual((await session("claude", { HOME, CLAUDE_CONFIG_DIR: home("b") })).map((a) => a.key), [B]);
-  assert.deepEqual(await session("codex", { HOME }), []);
-  assert.deepEqual(await session("claude", { HOME, CLAUDE_CODE_OAUTH_TOKEN: "x" }), []);
-  assert.deepEqual(await session("claude", { HOME, ANTHROPIC_BASE_URL: "http://127.0.0.1:1" }), []);
-  assert.deepEqual(await session("claude", { HOME, CLAUDE_CODE_USE_BEDROCK: "1" }), []);
+  save(data, B, -60, -1);
+  const host = await hostAt(data, home("a"));
+  assert.equal(report("claude", host, { accountKey: B }, HOUR, NOW).status, "available");
+  assert.equal(report("claude", host, { accountKey: A }, HOUR, NOW).status, "unavailable");
+  assert.equal(report("chatgpt", host, { accountKey: B }, HOUR, NOW).status, "unavailable");
+  assert.throws(() => report("claude", host, { accountKey: "../x" }, HOUR, NOW));
+});
+
+const chatgpt = (change: Partial<Reading>): Reading => ({
+  subscription: "chatgpt", harness: "codex", key: A, label: "", plan: "ChatGPT Plus", completeAt: null, limitReached: null, formatChanged: false, signedIn: false,
+  windows: [{ id: "codex:10080", durationSeconds: 604_800, scope: null, usedPct: 30, resetsAt: at(600), observedAt: at(-5), replaced: null }],
+  ...change,
+});
+
+test("ChatGPT answers only for sessions that spend it", () => {
+  const pi = chatgpt({ harness: "pi", key: null, plan: "ChatGPT Pro" });
+  const accounts = listAccounts("chatgpt", { readings: [chatgpt({}), pi], harnesses: ALL, showEmail: true }, NOW);
+  const spent = (provider: string, model: string | undefined, codexAccount: string | null) =>
+    chatgptSessionAccount({ kind: "session", provider, model, env: {} }, accounts, codexAccount)?.harnesses;
+  assert.deepEqual(spent("codex", undefined, A), ["codex"]);
+  assert.equal(spent("codex", undefined, null), undefined);
+  assert.equal(spent("codex", undefined, B), undefined);
+  assert.deepEqual(spent("pi", "openai-codex/gpt-6-luna", A), ["pi"]);
+  assert.equal(spent("pi", "kimi-coding/k3", A), undefined);
+  assert.equal(spent("claude", undefined, A), undefined);
+  const usage = accounts.map(toUsageAccount);
+  assert.deepEqual(usage.map(({ label }) => label).sort(), ["ChatGPT Plus", "ChatGPT Pro in Pi"]);
+  assert.ok(usage.every(({ key }) => /^[0-9a-f]{64}$/.test(key)));
 });
 
 test("detects whether the built-in source can still run", async () => {
@@ -148,57 +173,96 @@ test("detects whether the built-in source can still run", async () => {
 test("wraps only sessions it can collect from", () => {
   const data = temp();
   const request = { provider: "claude", purpose: "interactive" } as const;
-  const wrap = relayWrap(request, data, "darwin");
+  const wrap = collectorWrap(request, data, ALL, "darwin");
   assert.equal(wrap?.[0], "/usr/bin/env");
   assert.ok(existsSync(wrap![3]!));
   const relay = readFileSync(wrap![3]!, "utf8");
   writeFileSync(wrap![3]!, "");
-  relayWrap(request, data, "darwin");
+  collectorWrap(request, data, ALL, "darwin");
   assert.equal(readFileSync(wrap![3]!, "utf8"), relay, "a damaged relay is replaced");
-  assert.equal(relayWrap({ ...request, provider: "codex" }, data, "darwin"), undefined);
-  assert.equal(relayWrap({ ...request, purpose: "history" }, data, "darwin"), undefined);
-  assert.equal(relayWrap({ ...request, wrap: ["/bin/other"] }, data, "darwin"), undefined);
-  assert.equal(relayWrap(request, data, "win32"), undefined);
+  assert.equal(collectorWrap(request, data, { ...ALL, "claude-code": false }, "darwin"), undefined);
+  const pi = collectorWrap({ ...request, provider: "pi" }, data, ALL, "darwin")!;
+  assert.equal(pi[0], "/bin/sh");
+  assert.match(readFileSync(pi[3]!, "utf8"), /codex\.rate_limits/);
+  assert.equal(collectorWrap({ ...request, provider: "constructor" }, data, ALL, "darwin"), undefined);
+  assert.equal(collectorWrap({ ...request, provider: "codex" }, data, ALL, "darwin"), undefined);
+  assert.equal(collectorWrap({ ...request, purpose: "history" }, data, ALL, "darwin"), undefined);
+  assert.equal(collectorWrap({ ...request, wrap: ["/bin/other"] }, data, ALL, "darwin"), undefined);
+  assert.equal(collectorWrap(request, data, ALL, "win32"), undefined);
   const file = path.join(temp(), "file");
   writeFileSync(file, "");
-  assert.equal(relayWrap(request, path.join(file, "data"), "darwin"), undefined);
+  assert.equal(collectorWrap(request, path.join(file, "data"), ALL, "darwin"), undefined);
 });
 
-test("prunes accounts without a reading for 30 days", async () => {
+test("prunes readings older than 30 days by what they say, not by the file's date", async () => {
   const data = temp();
   const old = save(data, A, 1, 1);
   const recent = save(data, B, 1, 1);
-  utimesSync(old, new Date(NOW - 31 * 86_400_000), new Date(NOW - 31 * 86_400_000));
-  utimesSync(recent, new Date(NOW), new Date(NOW));
-  await pruneAccounts(data, NOW);
+  await pruneReadings(data, NOW + 29 * 86_400_000);
+  assert.deepEqual([existsSync(old), existsSync(recent)], [true, true]);
+  writeFileSync(old, readFileSync(old, "utf8").replaceAll('"observedAt":"2026-12', '"observedAt":"2026-10'));
+  await pruneReadings(data, NOW);
   assert.deepEqual([existsSync(old), existsSync(recent)], [false, true]);
+});
+
+test("tells running sessions which harnesses are off", () => {
+  const data = temp();
+  markHarnesses(data, { ...ALL, pi: false, "claude-code": false });
+  assert.deepEqual(readdirSync(data).sort(), ["off-claude-code", "off-pi"]);
+  markHarnesses(data, { ...ALL, pi: false });
+  assert.deepEqual(readdirSync(data), ["off-pi"]);
+});
+
+test("a disabled harness is not sent to other hosts", async () => {
+  const data = temp();
+  save(data, A, 60, 600);
+  const read = async (harnesses: typeof ALL) =>
+    (await readSnapshot({ dataDir: data, paseoHome: temp(), env: { HOME: home("a") }, codex: { readings: () => [chatgpt({})] }, harnesses, showEmail: true })).readings.map((r) => r.harness);
+  assert.deepEqual(await read(ALL), ["claude-code", "codex"]);
+  assert.deepEqual(await read({ ...ALL, "claude-code": false }), ["codex"]);
+  assert.deepEqual(await read({ ...ALL, codex: false }), ["claude-code"]);
+});
+
+test("follows every Codex home that Paseo uses", () => {
+  const provider = (CODEX_HOME: string, extra = {}) => ({ env: { CODEX_HOME }, ...extra });
+  const config = { agents: { providers: { codex: provider("/a"), work: provider("/b", { extends: "codex" }), claude: provider("/c") } } };
+  assert.deepEqual(codexHomes(config, { HOME: "/home/x" }, "/home/y"), ["/home/x/.codex", "/a", "/b"]);
+  assert.deepEqual(codexHomes(null, { CODEX_HOME: "/set" }, "/home/y"), ["/set"]);
+});
+
+test("settings from before harnesses keep their meaning", async () => {
+  const migrate = async (values: unknown) => displaySettings.schema.parse(await displaySettings.migrate?.(values, 1));
+  const before = { measure: "left", staleAfter: "3h", showEmail: false };
+  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, sidebarLimits: "shortest", harnesses: ALL });
+  assert.equal((await migrate({ ...before, sidebarLimits: "seven_day" })).sidebarLimits, "longest");
+  assert.equal((await migrate({ ...before, sidebarLimits: "both" })).sidebarLimits, "both");
 });
 
 test("pushes the snapshot at once and again after a file changes", async () => {
   const data = temp();
   const pushed: Snapshot[] = [];
-  const read = async () => ({ accounts: await listAccounts(data, null, NOW), builtIn: { status: "off" as const, providers: [], restorable: [] }, collects: true, showEmail: true });
+  const read = async () => ({ ...hostWith(), readings: await readSavedReadings(data) });
   const stop = watchSnapshot(data, read, (snapshot) => pushed.push(snapshot));
   await new Promise((resolve) => setTimeout(resolve, 200));
   save(data, A, 60, 600);
   await new Promise((resolve) => setTimeout(resolve, 900));
   stop();
-  assert.deepEqual(pushed.map((snapshot) => snapshot.accounts.length), [0, 1]);
+  assert.deepEqual(pushed.map((snapshot) => snapshot.readings.length), [0, 1]);
 });
 
 test("follows the config directory set on Paseo's Claude provider", async () => {
   const paseoHome = temp();
   const config = { agents: { providers: { claude: { env: { CLAUDE_CONFIG_DIR: home("b") } } } } };
   writeFileSync(path.join(paseoHome, "config.json"), JSON.stringify(config));
-  const snapshot = await readSnapshot({ dataDir: temp(), paseoHome, env: { HOME: home("a") }, showEmail: true });
-  assert.deepEqual(snapshot.accounts.map((a) => a.key), [B]);
+  const snapshot = await readSnapshot({ dataDir: temp(), paseoHome, env: { HOME: home("a") }, codex: NO_CODEX, harnesses: ALL, showEmail: true });
+  assert.deepEqual(snapshot.readings.map((a) => a.key), [B]);
 });
 
 test("still pushes when the directory cannot be watched", async () => {
   const file = path.join(temp(), "file");
   writeFileSync(file, "");
   const pushed: Snapshot[] = [];
-  const stop = watchSnapshot(file, async () => ({ accounts: [], builtIn: { status: "off" as const, providers: [], restorable: [] }, collects: true, showEmail: true }), (s) => pushed.push(s));
+  const stop = watchSnapshot(file, async () => hostWith(), (s) => pushed.push(s));
   await new Promise((resolve) => setTimeout(resolve, 50));
   stop();
   assert.equal(pushed.length, 1);
@@ -262,7 +326,7 @@ test("turns the built-in source off without dropping a custom command", () => {
 });
 
 test("hides the email in the Usage card when asked", async () => {
-  const labels = await discover({ kind: "global" }, temp(), { HOME: home("a") }, false);
+  const labels = listAccounts("claude", await hostAt(temp(), home("a"), false)).map(toUsageAccount);
   assert.deepEqual(labels.map((account) => account.label), ["Claude"]);
   assert.equal(fallbackDisplay.showEmail, false);
 });
@@ -273,62 +337,22 @@ test("deletes saved readings and nothing else", async () => {
   save(data, B, 60, 600);
   writeFileSync(path.join(data, "relay-abc.mjs"), "");
   writeFileSync(path.join(data, "accounts", `${A}.json.123.tmp`), "{}");
-  await deleteAccounts(data);
-  assert.deepEqual(readdirSync(path.join(data, "accounts")), []);
+  writeFileSync(path.join(data, "accounts", "chatgpt.pi.unknown.json"), "{}");
+  writeFileSync(path.join(data, "accounts", "mine.json"), "{}");
+  assert.equal(await readDeletedAt(data), 0);
+  await deleteSavedReadings(data, NOW);
+  assert.deepEqual(readdirSync(path.join(data, "accounts")), ["mine.json"]);
   assert.equal(existsSync(path.join(data, "relay-abc.mjs")), true);
-  await deleteAccounts(temp());
+  assert.equal(await readDeletedAt(data), NOW, "Codex readings up to now stay hidden after a restart");
+  await deleteSavedReadings(temp());
 });
 
-function hostWith(...accounts: Partial<AccountQuota>[]): Snapshot {
-  const base = { key: A, label: "a", plan: null, windows: [], collectedAt: null, formatChanged: false, signedIn: true };
-  return {
-    accounts: accounts.map((account) => ({ ...base, ...account, collectedAt: collectedAt(account.windows ?? []) })),
-    builtIn: { status: "off", providers: [], restorable: [] },
-    collects: true,
-    showEmail: true,
-  };
-}
-const five = (usedPct: number | null, observedAt: string) =>
-  ({ id: "five_hour", usedPct, resetsAt: usedPct === null ? null : at(60), observedAt }) as const;
-const seven = (usedPct: number, observedAt: string) =>
-  ({ id: "seven_day", usedPct, resetsAt: at(600), observedAt }) as const;
-
-test("shows the newest reading of each limit across any number of hosts", () => {
-  const own = hostWith({ label: "own", windows: [five(10, at(-300)), seven(5, at(-3))] });
-  const second = hostWith({ label: "second", plan: "Claude Max", windows: [five(40, at(-2)), seven(4, at(-200))] });
-  const third = hostWith({ windows: [five(30, at(-20))] });
-  const fourth = hostWith({ key: B, windows: [five(99, at(0))] });
-  const [account, ...rest] = withNewest(own, [third, own, second, fourth]).accounts;
-  assert.deepEqual(rest, []);
-  assert.deepEqual(account?.windows, [five(40, at(-2)), seven(5, at(-3))]);
-  assert.equal(account?.collectedAt, at(-3));
-  assert.equal(account?.label, "own");
-  assert.equal(account?.plan, "Claude Max");
-  assert.deepEqual(withNewest(second, [own, second, third]).accounts[0]?.windows, account?.windows);
-});
-
-test("a host without a reading uses another host's, and alone keeps its own", () => {
-  const own = hostWith({});
-  assert.deepEqual(withNewest(own, [own, hostWith({ windows: [five(40, at(-2))] })]).accounts[0]?.windows, [five(40, at(-2))]);
-  assert.deepEqual(withNewest(own, [own]), { ...own, borrowed: false });
-});
-
-test("warns about a changed format only when that host's numbers are shown", () => {
-  const broken = hostWith({ windows: [five(10, at(-300))], formatChanged: true });
-  const healthy = hostWith({ windows: [five(40, at(-2))] });
-  const merged = (own: Snapshot) => withNewest(own, [broken, healthy]).accounts[0]?.formatChanged;
-  assert.equal(merged(healthy), false);
-  assert.equal(merged(broken), false);
-  assert.equal(withNewest(broken, [broken]).accounts[0]?.formatChanged, true);
-  assert.equal(withNewest(hostWith({}), [broken]).accounts[0]?.formatChanged, true);
-});
-
-test("a later reset on one host replaces an older open window on another", () => {
-  const own = hostWith({ windows: [five(90, at(-200))] });
-  const reset = hostWith({ windows: [five(null, at(-100))] });
-  const [account] = withNewest(own, [own, reset]).accounts;
-  assert.equal(account?.windows[0]?.usedPct, null);
-  assert.equal(account?.collectedAt, at(-100));
+const hostWith = (): Snapshot => ({
+  readings: [],
+  harnesses: ALL,
+  builtIn: { status: "off", providers: [], restorable: [] },
+  wraps: true,
+  showEmail: true,
 });
 
 type Client = Parameters<typeof watchReadings>[0];
@@ -351,7 +375,7 @@ test("copies of the client share readings until their host goes away", async () 
   const unlisten = onReadings(() => changes++);
   const stopA = watchReadings(a.client);
   const stopB = other.watchReadings(b.client);
-  const [mine, theirs] = [hostWith({}), hostWith({ key: B })];
+  const [mine, theirs] = [hostWith(), hostWith()];
   a.calls[0]?.push(mine);
   b.calls[0]?.push(theirs);
   assert.deepEqual(allReadings(), [mine, theirs]);
@@ -385,133 +409,4 @@ test("subscribes again after a failure, but not after it stops", async (t) => {
   t.mock.timers.tick(30_000);
   assert.equal(refused.calls.length, 2);
   stopRefused();
-});
-
-test("a host without a Claude login shows accounts from other hosts", () => {
-  const own = hostWith();
-  const older = hostWith({ label: "older", windows: [five(10, at(-60))] });
-  const newer = hostWith({ label: "older", windows: [five(20, at(-30))] });
-  const other = hostWith({ key: B, label: "b", windows: [five(70, at(-1))], signedIn: true });
-  const empty = hostWith({ key: hashAccountKey("c"), windows: [] });
-  const view = withNewest(own, [older, own, newer, other, empty]);
-  assert.equal(view.borrowed, true);
-  assert.deepEqual(view.accounts.map(({ key, windows, signedIn }) => [key, windows[0]?.usedPct, signedIn]), [[B, 70, true], [A, 20, true]]);
-  assert.equal(withNewest(own, [own]).borrowed, false);
-  // Signed out here, with its own last reading still open: the account appears once.
-  const signedOut = hostWith({ signedIn: false, windows: [five(30, at(-10))] });
-  assert.deepEqual(withNewest(signedOut, [signedOut, older]).accounts.map(({ key }) => key), [A]);
-  assert.equal(withNewest(signedOut, [signedOut, older]).accounts[0]?.windows[0]?.usedPct, 30);
-  // A host with its own login never takes on another account.
-  assert.deepEqual(withNewest(older, [older, other]).accounts.map(({ key }) => key), [A]);
-});
-
-test("an email hidden on any host with the account stays hidden elsewhere", () => {
-  const shown = hostWith({ label: "a", windows: [five(10, at(-60))] });
-  const hidden = { ...hostWith({ label: "a", windows: [five(20, at(-30))] }), showEmail: false };
-  for (const others of [[shown, hidden], [hidden, shown], [hidden], [hidden, shown, shown]]) {
-    assert.equal(withNewest(hostWith(), others).accounts[0]?.label, "");
-  }
-  assert.equal(withNewest(hostWith(), [shown, shown]).accounts[0]?.label, "a");
-  // Also when the hiding host has no reading yet, or has signed out.
-  const silent = { ...hostWith({ label: "a" }), showEmail: false };
-  const signedOut = { ...hostWith({ label: "a", windows: [five(20, at(-30))], signedIn: false }), showEmail: false };
-  assert.equal(withNewest(hostWith(), [shown, silent]).accounts[0]?.label, "");
-  assert.equal(withNewest(hostWith(), [signedOut, shown]).accounts[0]?.label, "");
-});
-
-test("sends the snapshot again when a setting changes", async () => {
-  let showEmail = true;
-  let changed = () => {};
-  let ignored = false;
-  const pushed: boolean[] = [];
-  const stop = watchSnapshot(
-    temp(),
-    async () => ({ ...hostWith(), showEmail }),
-    (snapshot) => pushed.push(snapshot.showEmail),
-    (listener) => {
-      changed = listener;
-      return () => void (ignored = true);
-    },
-  );
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  showEmail = false;
-  changed();
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  stop();
-  assert.deepEqual(pushed, [true, false]);
-  assert.equal(ignored, true);
-});
-
-test("the sidebar counts down to the reset once a limit is used up", () => {
-  const row = (usedPct: number | null, resetsAt: string | null, measure: "used" | "left" = "used") =>
-    formatRowValue(usedPct, resetsAt, NOW, measure);
-  assert.equal(row(100, at(80)), "1h 20m");
-  assert.equal(row(100, at(5000), "left"), "3d 11h");
-  assert.equal(row(99.6, at(80)), "100%");
-  assert.equal(row(41, at(80), "left"), "59%");
-  assert.equal(row(100, at(-1)), "100%");
-  assert.equal(row(null, null), "—");
-});
-
-test("a slow check never overwrites a newer one", async () => {
-  let changed = () => {};
-  let showEmail = true;
-  let reads = 0;
-  const pushed: boolean[] = [];
-  const stop = watchSnapshot(
-    temp(),
-    async () => {
-      const seen = showEmail;
-      await new Promise((resolve) => setTimeout(resolve, reads++ === 0 ? 80 : 0));
-      return { ...hostWith(), showEmail: seen };
-    },
-    (snapshot) => pushed.push(snapshot.showEmail),
-    (listener) => {
-      changed = listener;
-      return () => {};
-    },
-  );
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  showEmail = false;
-  changed();
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  stop();
-  assert.deepEqual(pushed, [true, false]);
-});
-
-test("the built-in source can be turned on again exactly as it was", () => {
-  for (const command of [["claude"], ["/opt/claude", "--verbose"], ["claude", "--", "x"]]) {
-    assert.deepEqual(sharedCommand(isolatedCommand(command)), command);
-  }
-  // A flag the user wrote stays.
-  assert.equal(sharedCommand(["claude", "--setting-sources", "user"]), null);
-  assert.equal(sharedCommand(["claude", "--", "--setting-sources=user,project,local"]), null);
-  assert.equal(sharedCommand(undefined), null);
-});
-
-test("offers to turn the built-in source on only where that would work", async () => {
-  const flagged = ["claude", "--setting-sources=user,project,local"];
-  const restorable = async (providers: object) => {
-    const directory = temp();
-    writeFileSync(path.join(directory, "config.json"), JSON.stringify({ agents: { providers } }));
-    return (await readBuiltIn(directory, {})).restorable;
-  };
-  assert.deepEqual(await restorable({ claude: { command: flagged } }), ["claude"]);
-  assert.deepEqual(await restorable({ claude: { command: flagged }, alt: { extends: "claude", command: flagged } }), ["claude", "alt"]);
-  assert.deepEqual(await restorable({ claude: { command: [...flagged, "--bare"] } }), []);
-  assert.deepEqual(await restorable({ claude: { command: flagged, env: { ANTHROPIC_API_KEY: "x" } } }), []);
-  assert.deepEqual(await restorable({ claude: { command: ["claude"] } }), []);
-});
-
-test("switching the built-in source off and on leaves every provider as it was", () => {
-  const flag = "--setting-sources=user,project,local";
-  const commands: Record<string, string[] | undefined> = { claude: ["/opt/a"], own: ["/opt/b", "--x"], inherits: undefined };
-  const ids = Object.keys(commands);
-  const off = commandChanges(false, ids, (id) => commands[id]);
-  assert.deepEqual(off, { claude: { command: ["/opt/a", flag] }, own: { command: ["/opt/b", "--x", flag] } });
-  const saved = new Map(Object.entries(off));
-  const on = commandChanges(true, [...saved.keys()], (id) => saved.get(id)?.command);
-  assert.deepEqual(on, { claude: { command: ["/opt/a"] }, own: { command: ["/opt/b", "--x"] } });
-  // Alone, an inheriting provider needs its own command.
-  assert.deepEqual(commandChanges(false, ["inherits"], (id) => commands[id]), { inherits: { command: ["/opt/a", flag] } });
 });

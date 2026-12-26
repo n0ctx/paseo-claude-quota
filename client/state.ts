@@ -1,20 +1,30 @@
 import { useSettings } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { displaySettings, fallbackDisplay, type Display } from "../shared/settings.ts";
-import type { QuotaWindow } from "../shared/snapshot.ts";
-import { withNewest, type MergedSnapshot } from "./newest.ts";
+import type { Snapshot } from "../shared/snapshot.ts";
+import { viewQuota, type Section } from "../shared/view.ts";
 import { allReadings, onReadings, ownReading } from "./readings.ts";
 
 /** The last values per host, so a popover opens with content instead of an empty frame. */
 const lastDisplay = new Map<string, Display>();
 
-/** This host's snapshot, with newer or missing readings filled in from other connected hosts. */
-export function useSnapshot(): MergedSnapshot | null {
+export interface Quota {
+  snapshot: Snapshot;
+  sections: Section[];
+  /** When the sections were worked out. A limit that has reset since then has no known usage. */
+  now: number;
+}
+
+/** This host's quota, with newer or missing readings filled in from other connected hosts. */
+export function useQuota(): Quota | null {
   const all = useSyncExternalStore(onReadings, allReadings, allReadings);
+  const now = useNow();
   return useMemo(() => {
-    const own = ownReading();
-    return own && withNewest(own, all);
-  }, [all]);
+    const snapshot = ownReading();
+    // A reading can arrive after the last tick.
+    const at = Math.max(now, Date.now());
+    return snapshot && { snapshot, sections: viewQuota(snapshot, all, at), now: at };
+  }, [all, now]);
 }
 
 /** Null until the saved choices are known. */
@@ -26,7 +36,7 @@ export function useDisplay(hostId: string): Display | null {
   return settings.status === "loading" ? null : fallbackDisplay;
 }
 
-export function useNow(): number {
+function useNow(): number {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -34,7 +44,3 @@ export function useNow(): number {
   }, []);
   return now;
 }
-
-/** A window that resets while on screen has no known usage from then on. */
-export const usedNow = ({ usedPct, resetsAt }: QuotaWindow, now: number) =>
-  Date.parse(resetsAt ?? "") > now ? usedPct : null;

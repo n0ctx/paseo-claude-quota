@@ -2,16 +2,21 @@ import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import { Text, View } from "react-native";
-import claudeIcon from "../shared/icon.svg";
+import chatgptIcon from "../shared/chatgpt.svg";
+import claudeIcon from "../shared/claude.svg";
+import type { Account, QuotaWindow, Subscription } from "../shared/quota.ts";
 import { STALE_AFTER_MS, type Display } from "../shared/settings.ts";
-import type { AccountQuota, QuotaWindow } from "../shared/snapshot.ts";
-import { formatCollected, formatPct, formatReset, isStale, shownPct, toneFor } from "./format.ts";
+import type { Snapshot } from "../shared/snapshot.ts";
+import type { Section } from "../shared/view.ts";
+import { formatCollected, formatMoment, formatPct, formatReset, isStale, shownPct, toneFor } from "./format.ts";
+import { longName, sourceNote, SUBSCRIPTION_NAMES } from "./labels.ts";
 import { useMessages } from "./messages.ts";
-import type { MergedSnapshot } from "./newest.ts";
-import { usedNow } from "./state.ts";
 
 export type Theme = PluginHostProps["theme"];
-export const ICON = { svg: claudeIcon };
+export const ICONS: Record<Subscription, { svg: string }> = {
+  claude: { svg: claudeIcon },
+  chatgpt: { svg: chatgptIcon },
+};
 
 export function Meter({
   usedPct,
@@ -58,13 +63,13 @@ function WindowSection({
 }) {
   const language = useMessages();
   const { t } = language;
-  const usedPct = usedNow(window, now);
+  const { usedPct } = window;
   const { sm = 13, lg = 17 } = theme.fontSize ?? {};
   const { foreground, foregroundMuted } = theme.colors;
   return (
     <View style={{ gap: 7 }}>
       <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between" }}>
-        <Text style={{ color: foreground, fontSize: sm }}>{t(`limits.${window.id}`)}</Text>
+        <Text style={{ color: foreground, fontSize: sm }}>{longName(window, t)}</Text>
         <Text style={{ color: foreground, fontSize: lg, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
           {formatPct(usedPct, display.measure)}
           {usedPct === null ? null : (
@@ -78,6 +83,11 @@ function WindowSection({
       <Text style={{ color: foregroundMuted, fontSize: sm }}>
         {formatReset(window.resetsAt, now, language)}
       </Text>
+      {window.resetEarlyAt ? (
+        <Text style={{ color: foregroundMuted, fontSize: sm }}>
+          {t("resetEarly", { time: formatMoment(window.resetEarlyAt, language) })}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -112,9 +122,13 @@ export function Notice({
 }
 
 /** Why the numbers may not be this host's own, if anything needs saying. */
-export function hostNote({ borrowed, collects }: MergedSnapshot): "otherHosts" | "windowsHost" | null {
-  if (borrowed) return "otherHosts";
-  return collects ? null : "windowsHost";
+export function SectionNote({ section, snapshot, theme }: { section: Section; snapshot: Snapshot; theme: Theme }) {
+  const { t } = useMessages();
+  if (section.borrowed) {
+    return <Notice theme={theme} text={t("otherHosts", { name: SUBSCRIPTION_NAMES[section.subscription] })} icon="Info" />;
+  }
+  if (section.subscription === "claude" && !snapshot.wraps) return <Notice theme={theme} text={t("windowsHost")} />;
+  return null;
 }
 
 /** One account's limits, in the sidebar popover and on the settings screen. */
@@ -125,7 +139,7 @@ export function AccountSection({
   theme,
   action,
 }: {
-  account: AccountQuota;
+  account: Account;
   now: number;
   display: Display;
   theme: Theme;
@@ -136,15 +150,18 @@ export function AccountSection({
   const { t } = language;
   const { sm = 13, base = 15 } = theme.fontSize ?? {};
   const { foreground, foregroundMuted, statusWarning } = theme.colors;
-  const { collectedAt } = account;
+  const { collectedAt, limitReached, subscription } = account;
   const stale = isStale(collectedAt, now, STALE_AFTER_MS[display.staleAfter]);
+  const source = sourceNote(account, t);
+  // A full meter already says so.
+  const refused = limitReached !== null && !account.windows.some(({ usedPct }) => usedPct !== null && usedPct >= 100);
   return (
     <View style={{ gap: 18 }}>
       <View style={{ gap: 2 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Icon icon={ICON} size={16} color={foreground} />
+          <Icon icon={ICONS[subscription]} size={16} color={foreground} />
           <Text style={{ flex: 1, color: foreground, fontSize: base, fontWeight: "600" }} numberOfLines={1}>
-            {account.plan ?? "Claude"}
+            {account.plan ?? SUBSCRIPTION_NAMES[subscription]}
           </Text>
           {action}
         </View>
@@ -153,13 +170,17 @@ export function AccountSection({
             {account.label}
           </Text>
         ) : null}
+        {source ? <Text style={{ color: foregroundMuted, fontSize: sm }}>{source}</Text> : null}
       </View>
       {account.windows.map((window) => (
         <WindowSection key={window.id} window={window} now={now} display={display} theme={theme} />
       ))}
-      {account.formatChanged ? <Notice theme={theme} text={t("formatChanged")} /> : null}
+      {refused ? (
+        <Notice theme={theme} text={t("limitReached", { time: formatMoment(limitReached.at, language) })} />
+      ) : null}
+      {account.formatChanged ? <Notice theme={theme} text={t(`formatChanged.${subscription}`)} /> : null}
       <Text style={{ color: stale ? statusWarning : foregroundMuted, fontSize: sm }}>
-        {collectedAt ? formatCollected(collectedAt, now, language) : t("noData")}
+        {collectedAt ? formatCollected(collectedAt, now, language) : t(`noData.${subscription}`)}
       </Text>
     </View>
   );

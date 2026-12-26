@@ -9,42 +9,118 @@ import {
   SettingsSwitch,
   useToast,
 } from "@getpaseo/plugin/client/ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { commandChanges } from "../shared/launch-command.ts";
+import { HARNESSES, type Harness } from "../shared/quota.ts";
 import { displaySettings, type Display } from "../shared/settings.ts";
 import { deleteReadings, recheck, type Snapshot } from "../shared/snapshot.ts";
-import { AccountSection, hostNote, Notice, type Theme } from "./account.tsx";
+import { AccountSection, SectionNote, type Theme } from "./account.tsx";
+import { formatCollected } from "./format.ts";
+import { HARNESS_NAMES } from "./labels.ts";
 import { useMessages } from "./messages.ts";
-import type { MergedSnapshot } from "./newest.ts";
-import { useDisplay, useNow, useSnapshot } from "./state.ts";
+import { useDisplay, useQuota, type Quota } from "./state.ts";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+const PROVIDER_IDS: Record<Harness, string> = { "claude-code": "claude", codex: "codex", pi: "pi" };
+/** Named so that a missing row does not look like a fault. */
+const UNSUPPORTED = [
+  { id: "antigravity", name: "Antigravity" },
+  { id: "copilot", name: "GitHub Copilot" },
+  { id: "grok", name: "Grok Build" },
+  { id: "kimi", name: "Kimi Code" },
+  { id: "opencode", name: "OpenCode" },
+];
+
+/** What Paseo last found on this host. Null until known, and when it cannot be read. */
+function useInstalled(): ReadonlySet<string> | null {
+  const paseo = usePaseo();
+  const [installed, setInstalled] = useState<ReadonlySet<string> | null>(null);
+  useEffect(() => {
+    let current = true;
+    paseo.providers.snapshot().then(
+      ({ entries }) => {
+        // "unavailable" covers both not installed and turned off in Paseo. A failing one is installed.
+        const found = entries.filter(({ status }) => status !== "unavailable");
+        if (current) setInstalled(new Set(found.map(({ provider }) => provider)));
+      },
+      (error) => console.error("Could not list the installed harnesses", error),
+    );
+    return () => void (current = false);
+  }, [paseo]);
+  return installed;
+}
+
 /** The same view as the sidebar popover, so a change below shows its effect at once. */
-function Reading({ snapshot, display, theme }: { snapshot: MergedSnapshot; display: Display; theme: Theme }) {
+function Readings({ quota, display, theme }: { quota: Quota; display: Display; theme: Theme }) {
   const { t } = useMessages();
-  const note = hostNote(snapshot);
-  const now = useNow();
+  const { snapshot, sections, now } = quota;
+  const muted = { padding: 16, color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 };
   return (
     <SettingsSection title={t("settings.reading")}>
-      <SettingsCard>
-        {note ? (
-          <View style={{ padding: 16 }}>
-            <Notice theme={theme} text={t(note)} icon={snapshot.borrowed ? "Info" : undefined} />
-          </View>
-        ) : null}
-        {snapshot.accounts.length > 0 ? (
-          snapshot.accounts.map((account) => (
-            <View key={account.key} style={{ padding: 16 }}>
+      {sections.map((section) => (
+        <SettingsCard key={section.subscription}>
+          {section.borrowed || !snapshot.wraps ? (
+            <View style={{ paddingHorizontal: 16, paddingTop: 16 }}>
+              <SectionNote section={section} snapshot={snapshot} theme={theme} />
+            </View>
+          ) : null}
+          {section.accounts.map((account) => (
+            <View key={account.id} style={{ padding: 16 }}>
               <AccountSection account={account} now={now} display={display} theme={theme} />
             </View>
-          ))
-        ) : (
-          <Text style={{ padding: 16, color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 }}>
-            {t("noAccount")}
-          </Text>
-        )}
+          ))}
+        </SettingsCard>
+      ))}
+      {sections.length === 0 ? (
+        <SettingsCard>
+          <Text style={muted}>{t("nothingYet")}</Text>
+        </SettingsCard>
+      ) : null}
+    </SettingsSection>
+  );
+}
+
+/** The harnesses Paseo found on this host, with a switch for each one that reports quota. */
+function HarnessSection({ quota }: { quota: Quota | null }) {
+  const language = useMessages();
+  const { t } = language;
+  const settings = useSettings(displaySettings);
+  const installed = useInstalled();
+  if (settings.status !== "ready") return null;
+  const { values, revision, saving, saveError } = settings;
+  const seenAt = (harness: Harness) => {
+    const own = quota?.snapshot.readings.filter((reading) => reading.harness === harness) ?? [];
+    return own.flatMap(({ windows }) => windows.map((w) => w.observedAt)).sort().at(-1) ?? null;
+  };
+  const supported = HARNESSES.filter((harness) => seenAt(harness) || !installed || installed.has(PROVIDER_IDS[harness]));
+  const others = UNSUPPORTED.filter(({ id }) => installed?.has(id));
+  if (supported.length === 0 && others.length === 0) return null;
+  const hint = (harness: Harness) => {
+    if (!values.harnesses[harness]) return t("settings.harnessOff");
+    if (harness !== "codex" && quota && !quota.snapshot.wraps) return t("settings.harnessWindows");
+    const at = seenAt(harness);
+    const reading = at ? formatCollected(at, quota?.now ?? 0, language) : t("settings.harnessWaiting");
+    return t("settings.harnessOn", { reading, about: t(`settings.about.${harness}`) });
+  };
+  return (
+    <SettingsSection title={t("settings.harnesses")}>
+      <SettingsCard>
+        {supported.map((harness, index) => (
+          <SettingsSwitch
+            key={harness}
+            label={HARNESS_NAMES[harness]}
+            hint={hint(harness)}
+            error={index === 0 ? saveError : undefined}
+            value={values.harnesses[harness]}
+            onValueChange={(on) => void settings.save({ ...values, harnesses: { ...values.harnesses, [harness]: on } }, revision)}
+            disabled={saving}
+          />
+        ))}
+        {others.map(({ id, name }) => (
+          <SettingsRow key={id} label={name} hint={t("settings.unsupported")} />
+        ))}
       </SettingsCard>
     </SettingsSection>
   );
@@ -80,8 +156,8 @@ function DisplaySection() {
           value={values.sidebarLimits}
           options={[
             { value: "both", label: t("settings.both") },
-            { value: "five_hour", label: t("limits.five_hour") },
-            { value: "seven_day", label: t("limits.seven_day") },
+            { value: "shortest", label: t("settings.shortest") },
+            { value: "longest", label: t("settings.longest") },
           ]}
           onValueChange={(sidebarLimits) => change({ sidebarLimits })}
           disabled={saving}
@@ -204,17 +280,16 @@ function SavedRow() {
 
 export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
   const { t } = useMessages();
-  const snapshot = useSnapshot();
+  const quota = useQuota();
   const display = useDisplay(host.id);
   return (
     <View>
-      {snapshot && display ? (
-        <Reading snapshot={snapshot} display={display} theme={theme} />
-      ) : null}
+      {quota && display ? <Readings quota={quota} display={display} theme={theme} /> : null}
+      <HarnessSection quota={quota} />
       <DisplaySection />
       <SettingsSection title={t("settings.source")}>
         <SettingsCard>
-          <BuiltInRow snapshot={snapshot} />
+          <BuiltInRow snapshot={quota?.snapshot ?? null} />
           <SavedRow />
         </SettingsCard>
       </SettingsSection>

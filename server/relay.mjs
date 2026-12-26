@@ -5,12 +5,12 @@
 // is swallowed. This file must stay self-contained: the plugin writes it to disk on its own.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { join } from "node:path";
 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
-const WINDOWS = ["five_hour", "seven_day"];
+const MAX_WINDOWS = 20;
 
 /** How long Claude may take to stop. The Agent SDK kills this process after five seconds. */
 const STOP_GRACE_MS = 4000;
@@ -162,7 +162,7 @@ function confirm(info) {
   const file = accountFile(account);
   const saved = readSaved(file);
   let matched = false;
-  for (const [name, seen] of Object.entries(readWindows(info.unifiedWindows))) {
+  for (const [name, seen] of Object.entries(readWindows(info.unifiedWindows, new Date()).windows)) {
     const window = saved.windows[name];
     if (window?.usedPct !== seen.usedPct || window.resetsAt !== seen.resetsAt) continue;
     window.observedAt = seen.observedAt;
@@ -178,20 +178,34 @@ function save(info) {
   const account = attributableAccount();
   if (!account || !info || typeof info !== "object") return false;
   const known = info.unifiedWindows && typeof info.unifiedWindows === "object";
-  const windows = readWindows(info.unifiedWindows);
+  const now = new Date();
+  const { windows, complete } = readWindows(info.unifiedWindows, now);
   if (known && Object.keys(windows).length === 0) return false;
   const file = accountFile(account);
   const previous = readSaved(file);
-  const now = new Date().toISOString();
   const next = {
     version: 1,
     label: account.email,
     plan: sessionAccount.subscriptionType ?? null,
-    windows: { ...previous.windows, ...windows },
-    unrecognizedAt: known ? null : now,
+    windows: {
+      ...previous.windows,
+      ...Object.fromEntries(Object.entries(windows).map(([name, next]) => [name, follow(previous.windows[name], next)])),
+    },
+    // Claude lists every limit the account has, so an older one that is missing here is gone.
+    completeAt: complete ? now.toISOString() : (previous.completeAt ?? null),
+    unrecognizedAt: known ? null : now.toISOString(),
   };
   write(file, next);
   return true;
+}
+
+/** Remembers the period before this one. The same rule as `replacedBy` in shared/quota.ts. */
+function follow(saved, next) {
+  if (!saved) return next;
+  const same = Math.abs(Date.parse(saved.resetsAt) - Date.parse(next.resetsAt)) <= 60_000;
+  const replaced =
+    saved.usedPct === 0 || same ? saved.replaced : { usedPct: saved.usedPct, resetsAt: saved.resetsAt };
+  return replaced ? { ...next, replaced } : next;
 }
 
 function write(file, next) {
@@ -206,21 +220,25 @@ function write(file, next) {
   }
 }
 
-function readWindows(unified) {
+/** `complete` is false if any limit was unreadable, because it then only looks missing. */
+function readWindows(unified, now) {
   const windows = {};
-  const now = Date.now();
-  for (const name of WINDOWS) {
-    const { utilization, resetsAt, status } = unified?.[name] ?? {};
-    if (!Number.isFinite(utilization) || utilization < 0 || !Number.isFinite(resetsAt)) continue;
-    if (resetsAt * 1000 <= now) continue;
+  const limits = Object.entries(unified ?? {}).filter(([, limit]) => limit && typeof limit === "object");
+  let complete = limits.length > 0 && limits.length <= MAX_WINDOWS;
+  for (const [name, { utilization, resetsAt, status }] of limits.slice(0, MAX_WINDOWS)) {
+    const readable = /^\w{1,60}$/.test(name) && Number.isFinite(utilization) && utilization >= 0;
+    if (!readable || !Number.isFinite(resetsAt) || resetsAt * 1000 <= now.getTime()) {
+      complete = false;
+      continue;
+    }
     windows[name] = {
       // Claude can refuse a reply just short of 100%, so its verdict counts over the number.
       usedPct: Math.max(status === "rejected" ? 100 : 0, Math.round(utilization * 1000) / 10),
       resetsAt: new Date(resetsAt * 1000).toISOString(),
-      observedAt: new Date(now).toISOString(),
+      observedAt: now.toISOString(),
     };
   }
-  return windows;
+  return { windows, complete };
 }
 
 function readSaved(file) {
@@ -240,6 +258,8 @@ function readSaved(file) {
  * still names the old one, so both records must agree before a number is saved.
  */
 function attributableAccount() {
+  // The user can turn Claude off in the settings while this session runs.
+  if (existsSync(join(dataDir, "off-claude-code"))) return null;
   if (usesOtherCredentials() || !sessionAccount?.email) return null;
   const current = readConfigAccount();
   if (!current) return null;

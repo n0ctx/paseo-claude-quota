@@ -10,7 +10,7 @@ const HOST = Symbol("host");
  * snapshots here, in memory only. Change the version when the snapshot's shape changes, because
  * hosts can run different plugin versions.
  */
-const SHARED = Symbol.for("claude-quota.readings.v1");
+const SHARED = Symbol.for("claude-quota.readings.v2");
 
 interface Readings {
   byHost: Map<symbol, Snapshot>;

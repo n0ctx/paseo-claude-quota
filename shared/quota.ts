@@ -1,0 +1,188 @@
+import { z } from "zod";
+
+/** The programs quota is collected from. */
+export const HARNESSES = ["claude-code", "codex", "pi"] as const;
+export type Harness = (typeof HARNESSES)[number];
+/** What the quota is paid by. Codex and Pi can both spend a ChatGPT plan. */
+export const SUBSCRIPTIONS = ["claude", "chatgpt"] as const;
+export type Subscription = (typeof SUBSCRIPTIONS)[number];
+
+export const replacedSchema = z.object({ usedPct: z.number(), resetsAt: z.iso.datetime() });
+export const windowSchema = z.object({
+  /** The vendor's name for the limit, with its length where one name covers several. */
+  id: z.string(),
+  durationSeconds: z.number().nullable(),
+  /** Set for a limit on one model or feature. */
+  scope: z.string().nullable(),
+  usedPct: z.number(),
+  resetsAt: z.iso.datetime(),
+  observedAt: z.iso.datetime(),
+  /** The period before this one, as last seen. Shows whether the vendor ended it early. */
+  replaced: replacedSchema.nullable(),
+});
+
+/** What one harness on one host last reported about one account. */
+export const readingSchema = z.object({
+  subscription: z.enum(SUBSCRIPTIONS),
+  harness: z.enum(HARNESSES),
+  /** Null when the harness does not say which account it uses. */
+  key: z.string().nullable(),
+  label: z.string(),
+  plan: z.string().nullable(),
+  windows: z.array(windowSchema),
+  /** When the vendor last listed every limit the account has. */
+  completeAt: z.iso.datetime().nullable(),
+  limitReached: z.object({ at: z.iso.datetime(), resetsAt: z.iso.datetime().nullable() }).nullable(),
+  /** The harness sent quota data this plugin could not read. */
+  formatChanged: z.boolean(),
+  /** The account new sessions run on, where that is known. */
+  signedIn: z.boolean(),
+});
+
+export type SavedWindow = z.infer<typeof windowSchema>;
+export type Reading = z.infer<typeof readingSchema>;
+
+export interface QuotaWindow extends Omit<SavedWindow, "usedPct" | "resetsAt" | "replaced"> {
+  /** Null once the window has reset: another device may already have used the new one. */
+  usedPct: number | null;
+  resetsAt: string | null;
+  /** When the vendor started this period although the one before had time left. */
+  resetEarlyAt: string | null;
+}
+
+export interface Account {
+  id: string;
+  subscription: Subscription;
+  key: string | null;
+  label: string;
+  plan: string | null;
+  windows: QuotaWindow[];
+  /** The oldest reading still on screen, so the time shown never overstates freshness. */
+  collectedAt: string | null;
+  limitReached: Reading["limitReached"];
+  formatChanged: boolean;
+  harnesses: Harness[];
+}
+
+const DAY_MS = 86_400_000;
+/** How long an expired limit is worth mentioning. */
+const FORGET_AFTER_MS = 7 * DAY_MS;
+/** Vendors report the same reset a second or so apart. */
+const SAME_RESET_MS = 60_000;
+/** Less than this is a vendor rounding its times. */
+const EARLY_BY_MS = 10 * 60_000;
+
+const time = (iso: string) => Date.parse(iso);
+export const sameReset = (a: string, b: string) => Math.abs(time(a) - time(b)) <= SAME_RESET_MS;
+
+/**
+ * The period to remember as the one before `next`. An unused limit has no period yet, and vendors
+ * then report a new reset each time, so it never counts. The collectors that run in sessions repeat
+ * this rule.
+ */
+export function replacedBy(saved: SavedWindow | undefined, next: Pick<SavedWindow, "resetsAt">): SavedWindow["replaced"] {
+  if (!saved) return null;
+  if (saved.usedPct === 0 || sameReset(saved.resetsAt, next.resetsAt)) return saved.replaced;
+  return { usedPct: saved.usedPct, resetsAt: saved.resetsAt };
+}
+
+function resetEarlyAt({ replaced, resetsAt, durationSeconds }: SavedWindow): string | null {
+  if (!replaced || durationSeconds === null) return null;
+  const start = time(resetsAt) - durationSeconds * 1000;
+  return time(replaced.resetsAt) - start > EARLY_BY_MS ? new Date(start).toISOString() : null;
+}
+
+function newestOf<T>(items: T[], at: (item: T) => string | null): T | undefined {
+  let best: T | undefined;
+  for (const item of items) {
+    const value = at(item);
+    if (value && (!best || time(value) > time(at(best)!))) best = item;
+  }
+  return best;
+}
+
+/**
+ * One account from everything known about it, on any harness and host. The newest reading of each
+ * limit wins. Expiry comes last, so an old copy cannot bring back a limit the account no longer has.
+ */
+export function combine(id: string, readings: [Reading, ...Reading[]], now: number): Account {
+  const newest = new Map<string, { window: SavedWindow; reading: Reading }>();
+  for (const reading of readings) {
+    for (const window of reading.windows) {
+      const known = newest.get(window.id);
+      if (!known || time(window.observedAt) > time(known.window.observedAt)) newest.set(window.id, { window, reading });
+    }
+  }
+  const completeAt = newestOf(readings, (reading) => reading.completeAt)?.completeAt;
+  const shown = [...newest.values()].filter(({ window }) => {
+    const sinceReset = now - time(window.resetsAt);
+    if (sinceReset < 0) return true;
+    const dropped = completeAt != null && time(completeAt) > time(window.observedAt);
+    return !dropped && sinceReset < FORGET_AFTER_MS;
+  });
+  // Without an account, a new period can as well mean that someone switched accounts.
+  const key = readings.find((reading) => reading.key)?.key ?? null;
+  const windows = shown
+    .map(({ window: { replaced, ...window } }): QuotaWindow =>
+      time(window.resetsAt) > now
+        ? { ...window, resetEarlyAt: key ? resetEarlyAt({ ...window, replaced }) : null }
+        : { ...window, usedPct: null, resetsAt: null, resetEarlyAt: null },
+    )
+    .sort(byLength);
+  // A reading whose numbers are not shown cannot say anything about the ones that are.
+  const sources = readings.filter((reading) => shown.some((entry) => entry.reading === reading));
+  const latest = newestOf(shown, ({ window }) => window.observedAt);
+  return {
+    id,
+    subscription: readings[0].subscription,
+    key,
+    label: readings.find(({ label }) => label)?.label ?? "",
+    plan: latest?.reading.plan ?? readings.find(({ plan }) => plan)?.plan ?? null,
+    windows,
+    collectedAt: collectedAt(windows),
+    limitReached: activeLimit(readings, latest?.window.observedAt, now),
+    formatChanged: (sources.length > 0 ? sources : readings).some(({ formatChanged }) => formatChanged),
+    harnesses: HARNESSES.filter((harness) => (sources.length > 0 ? sources : readings).some((r) => r.harness === harness)),
+  };
+}
+
+/** A refusal holds until its reset, or until a later reply brings numbers again. */
+function activeLimit(readings: Reading[], latest: string | undefined, now: number): Reading["limitReached"] {
+  const limit = newestOf(readings, ({ limitReached }) => limitReached?.at ?? null)?.limitReached;
+  if (!limit || (latest && time(latest) > time(limit.at))) return null;
+  const end = limit.resetsAt ? time(limit.resetsAt) : time(limit.at) + FORGET_AFTER_MS;
+  return end > now ? limit : null;
+}
+
+/** Shortest first, and limits on everything before limits on one model. */
+function byLength(a: QuotaWindow, b: QuotaWindow): number {
+  return (
+    Number(a.scope !== null) - Number(b.scope !== null) ||
+    (a.durationSeconds ?? Infinity) - (b.durationSeconds ?? Infinity) ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+function collectedAt(windows: QuotaWindow[]): string | null {
+  const open = windows.filter(({ resetsAt }) => resetsAt !== null).map((w) => w.observedAt);
+  if (open.length > 0) return open.sort()[0] ?? null;
+  return windows.map(({ observedAt }) => observedAt).sort().at(-1) ?? null;
+}
+
+/**
+ * Whether a reading without an account comes from the same one as `named`. A limit starts with the
+ * first use after a reset, so two accounts on one plan do not share the minute it ends.
+ */
+export function looksSame(unnamed: Reading, named: Reading, now: number): boolean {
+  if (unnamed.subscription !== named.subscription || !unnamed.plan || unnamed.plan !== named.plan) return false;
+  return unnamed.windows.some(
+    (window) =>
+      time(window.resetsAt) > now &&
+      window.usedPct > 0 &&
+      named.windows.some((other) => other.id === window.id && other.usedPct > 0 && sameReset(other.resetsAt, window.resetsAt)),
+  );
+}
+
+export const hasOpenWindow = ({ windows }: Account) => windows.some(({ resetsAt }) => resetsAt !== null);
+export const lastSeen = ({ windows, limitReached }: Account) =>
+  Math.max(0, ...windows.map(({ observedAt }) => time(observedAt)), limitReached ? time(limitReached.at) : 0);

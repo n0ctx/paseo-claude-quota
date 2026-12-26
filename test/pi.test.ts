@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { PI_EXTENSION_SOURCE } from "../server/pi-extension-source.ts";
+import { readSavedReadings } from "../server/store.ts";
+
+const SOURCE = path.join(import.meta.dirname, "../server/pi-extension.mjs");
+const RESET = Math.floor(Date.now() / 1000) + 86_400;
+
+async function load() {
+  const data = mkdtempSync(path.join(tmpdir(), "pi-"));
+  const file = path.join(data, "pi-extension-test.mjs");
+  copyFileSync(SOURCE, file);
+  const handlers = new Map<string, (event: unknown, context?: unknown) => unknown>();
+  const { default: extension } = await import(file);
+  extension({ on: (name: string, handler: () => void) => handlers.set(name, handler) });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+  const stream = async (event: object, provider = "openai-codex") => {
+    assert.equal(handlers.get("provider_stream_event")!({ data: event, provider }), undefined, "Pi must not wait");
+    await settle();
+  };
+  const respond = async (headers: Record<string, string>, provider = "openai-codex") => {
+    assert.equal(handlers.get("after_provider_response")!({ status: 200, headers }, { model: { provider } }), undefined);
+    await settle();
+  };
+  return { data, stream, respond, extension, reading: async () => (await readSavedReadings(data))[0] };
+}
+/** The shape OpenAI sent to Pi 1.11.0 on 2026-12-26. */
+const limits = (used_percent: number, change: object = {}, slot: object = {}) => ({
+  type: "codex.rate_limits",
+  plan_type: "prolite",
+  rate_limits: { allowed: true, limit_reached: false, primary: { used_percent, window_minutes: 10_080, reset_after_seconds: 86_400, reset_at: RESET, ...slot }, secondary: null },
+  code_review_rate_limits: null,
+  additional_rate_limits: null,
+  credits: { has_credits: false, unlimited: false, balance: "0" },
+  promo: null,
+  ...change,
+});
+
+test("the embedded extension matches pi-extension.mjs", () => {
+  assert.equal(PI_EXTENSION_SOURCE, readFileSync(SOURCE, "utf8"), "run `npm run build:collectors`");
+});
+
+test("saves what ChatGPT sends with a reply", async () => {
+  const pi = await load();
+  await pi.stream(limits(7));
+  const reading = await pi.reading();
+  assert.deepEqual([reading?.subscription, reading?.harness, reading?.key, reading?.plan], ["chatgpt", "pi", null, "ChatGPT Pro Lite"]);
+  assert.deepEqual(reading?.windows.map((w) => [w.id, w.durationSeconds, w.usedPct, w.resetsAt]), [["codex:10080", 604_800, 7, new Date(RESET * 1000).toISOString()]]);
+  assert.equal(reading?.limitReached, null);
+  assert.deepEqual(readdirSync(path.join(pi.data, "accounts")), ["chatgpt.pi.unknown.json"]);
+});
+
+test("reads the headers when Pi falls back to HTTP", async () => {
+  const pi = await load();
+  await pi.respond({ "x-codex-primary-used-percent": "12", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(RESET) });
+  assert.deepEqual((await pi.reading())?.windows.map((w) => [w.id, w.usedPct]), [["codex:300", 12]]);
+  assert.equal((await pi.reading())?.formatChanged, false);
+});
+
+test("ignores other providers, other events and rate limits per minute", async () => {
+  const pi = await load();
+  await pi.stream(limits(7), "xai");
+  await pi.stream({ type: "response.output_text.delta", delta: "codex.rate_limits" });
+  await pi.stream({ type: "error", error: { type: "rate_limit_exceeded" } });
+  await pi.stream({ ...limits(7), rate_limits: { primary: null, secondary: null } });
+  await pi.respond({ "x-ratelimit-remaining-requests": "5" });
+  assert.deepEqual((await pi.reading())?.windows ?? [], []);
+  assert.equal((await pi.reading())?.formatChanged ?? false, false);
+});
+
+test("records a refusal with its reset, until numbers come again", async () => {
+  const pi = await load();
+  await pi.stream(limits(99));
+  await pi.stream({ type: "error", status: 429, error: { type: "usage_limit_reached", plan_type: "prolite", resets_at: RESET } });
+  const refused = await pi.reading();
+  assert.equal(refused?.limitReached?.resetsAt, new Date(RESET * 1000).toISOString());
+  assert.equal(refused?.windows[0]?.usedPct, 99);
+});
+
+test("drops the old numbers when the plan changes", async () => {
+  const pi = await load();
+  await pi.stream(limits(50, {}, { window_minutes: 300 }));
+  await pi.stream(limits(3, { plan_type: "plus" }));
+  assert.deepEqual((await pi.reading())?.windows.map((w) => w.id), ["codex:10080"]);
+});
+
+test("stops when Pi is turned off, and replaces a damaged file", async () => {
+  const pi = await load();
+  await pi.stream(limits(7));
+  writeFileSync(path.join(pi.data, "off-pi"), "");
+  await pi.stream(limits(9));
+  assert.equal((await pi.reading())?.windows[0]?.usedPct, 7);
+  const other = await load();
+  await other.stream(limits(7));
+  writeFileSync(path.join(other.data, "accounts", "chatgpt.pi.unknown.json"), "{oops");
+  await other.stream(limits(8));
+  assert.equal((await other.reading())?.windows[0]?.usedPct, 8);
+});
+
+test("never throws into Pi", async () => {
+  const pi = await load();
+  for (const event of [{}, { type: "codex.rate_limits" }, { type: "codex.rate_limits", rate_limits: "x" }, { type: "error" }, { type: "error", error: "x" }]) await pi.stream(event);
+  pi.extension({ on: () => { throw new Error("unknown event"); } });
+  pi.extension({});
+  writeFileSync(path.join(pi.data, "blocked"), "");
+  assert.equal(existsSync(path.join(pi.data, "blocked")), true);
+});

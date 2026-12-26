@@ -62,6 +62,10 @@ export function formatReset(resetsAt: string | null, now: number, language: Lang
   return language.t("resetsIn", { duration: formatDuration(at - now, language), time: day + clock });
 }
 
+/** "Sat 12:53 PM", in the reader's time zone. */
+export const formatMoment = (iso: string, { locale }: Language) =>
+  new Date(iso).toLocaleString(locale, { weekday: "short", hour: "numeric", minute: "2-digit" });
+
 export function formatCollected(collectedAt: string, now: number, language: Language): string {
   const age = now - Date.parse(collectedAt);
   if (age < 60_000) return language.t("collectedNow");

@@ -16,7 +16,7 @@
     "assets/"
   ],
   "scripts": {
-    "build:relay": "node scripts/embed-relay.mjs",
+    "build:collectors": "node scripts/embed-collectors.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts"
   },

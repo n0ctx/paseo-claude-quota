@@ -1,42 +1,99 @@
 import { homedir } from "node:os";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { deleteAccounts, pruneAccounts, readSnapshot } from "./server/accounts.ts";
-import { relayWrap } from "./server/launch.ts";
-import { discover, fetchReport, inputSchema } from "./server/usage.ts";
+import { readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
+import { CodexQuota, watchCodex } from "./server/codex.ts";
+import { collectorWrap } from "./server/launch.ts";
+import { codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
+import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt } from "./server/store.ts";
+import { chatgptSessionAccount, inputSchema, listAccounts, report, toUsageAccount } from "./server/usage.ts";
 import { watchSnapshot } from "./server/watch.ts";
-import { displaySettings, fallbackDisplay, STALE_AFTER_MS } from "./shared/settings.ts";
+import type { Subscription } from "./shared/quota.ts";
+import { displaySettings, fallbackDisplay, STALE_AFTER_MS, type Display } from "./shared/settings.ts";
 import { deleteReadings, quotaWatch, recheck } from "./shared/snapshot.ts";
+import type { HostReadings } from "./shared/view.ts";
 
 export default function contribute(server: PluginServerContext) {
-  const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
+  const { env } = process;
+  const paseoHome = env.PASEO_HOME || path.join(homedir(), ".paseo");
   const dataDir = path.join(paseoHome, "plugin-data", "claude-quota");
   const settings = server.registerSettings(displaySettings);
-  const readDisplay = async () => {
+  const readDisplay = async (): Promise<Display> => {
     const state = await settings.read();
     return state.status === "ready" ? state.values : fallbackDisplay;
   };
 
-  void pruneAccounts(dataDir).catch((error) => console.error("Could not prune old quota files", error));
+  const codex = new CodexQuota();
+  let stopped = false;
+  let stopCodex: (() => void) | undefined;
+  /** Starts or stops collecting to match the settings. One at a time, so the last choice wins. */
+  let applying = Promise.resolve();
+  const applyHarnesses = () => {
+    applying = applying
+      .then(async () => {
+        const { harnesses } = await readDisplay();
+        markHarnesses(dataDir, harnesses);
+        if (!harnesses.codex || stopped) {
+          stopCodex?.();
+          stopCodex = undefined;
+        } else {
+          stopCodex ??= watchCodex(codex, codexHomes(await readPaseoConfig(paseoHome), env, homedir()));
+        }
+      })
+      .catch((error) => console.error("Could not apply the choice of harnesses", error));
+  };
+  void readDeletedAt(dataDir)
+    .then((at) => codex.ignore(at))
+    .finally(applyHarnesses);
+  const unsubscribeSettings = settings.subscribe(applyHarnesses);
+  void pruneReadings(dataDir).catch((error) => console.error("Could not prune old quota files", error));
 
   server.addHook("agent.open.before", async ({ request }) => {
-    const wrap = relayWrap(request, dataDir);
+    const wrap = collectorWrap(request, dataDir, (await readDisplay()).harnesses);
     return wrap ? { ...request, wrap } : undefined;
   });
 
+  const readHost = async (claudeEnv: Record<string, string | undefined>): Promise<HostReadings> => {
+    const { harnesses, showEmail } = await readDisplay();
+    return { readings: await readReadings(dataDir, codex, claudeEnv), harnesses, showEmail };
+  };
+  const usageSource = (subscription: Subscription) => ({
+    cacheTtlMs: 15_000,
+    input: inputSchema,
+    fetch: async (input: unknown) => {
+      const { staleAfter } = await readDisplay();
+      return report(subscription, await readHost(env), input, STALE_AFTER_MS[staleAfter]);
+    },
+  });
   server.registerUsageSource({
+    ...usageSource("claude"),
     id: "claude-quota",
     // Paseo's own source is "Claude", and both can be on.
     label: "Claude Quota",
-    icon: "shared/icon.svg",
+    icon: "shared/claude.svg",
     providers: ["claude"],
     locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
-    cacheTtlMs: 15_000,
-    input: inputSchema,
-    discover: async (scope) => discover(scope, dataDir, process.env, (await readDisplay()).showEmail),
-    fetch: async (input) => {
-      const { staleAfter } = await readDisplay();
-      return fetchReport(input, dataDir, STALE_AFTER_MS[staleAfter]);
+    discover: async (scope) => {
+      if (scope.kind === "global") return listAccounts("claude", await readHost(env)).map(toUsageAccount);
+      if (scope.provider !== "claude" || usesOtherCredentials(scope.env)) return [];
+      const signedIn = await readSignedInAccount(scope.env);
+      const accounts = listAccounts("claude", await readHost(scope.env));
+      return accounts.filter(({ key }) => key === signedIn?.key).map(toUsageAccount);
+    },
+  });
+  server.registerUsageSource({
+    ...usageSource("chatgpt"),
+    id: "chatgpt-quota",
+    label: "ChatGPT Quota",
+    icon: "shared/chatgpt.svg",
+    providers: ["codex", "pi"],
+    locatorEnvKeys: ["CODEX_HOME"],
+    discover: async (scope) => {
+      const accounts = listAccounts("chatgpt", await readHost(env));
+      if (scope.kind === "global") return accounts.map(toUsageAccount);
+      const [home] = codexHomes(null, { ...env, ...scope.env }, homedir());
+      const account = chatgptSessionAccount(scope, accounts, codex.currentAccount(home!));
+      return account ? [toUsageAccount(account)] : [];
     },
   });
 
@@ -44,14 +101,17 @@ export default function contribute(server: PluginServerContext) {
   server.handle(quotaWatch, (_input, { push }) =>
     watchSnapshot(
       dataDir,
-      async () => readSnapshot({ dataDir, paseoHome, env: process.env, showEmail: (await readDisplay()).showEmail }),
+      async () => {
+        const { harnesses, showEmail } = await readDisplay();
+        return readSnapshot({ dataDir, paseoHome, env, codex, harnesses, showEmail });
+      },
       (snapshot) => void push(snapshot),
       (listener) => {
         rechecks.add(listener);
-        const unsubscribe = settings.subscribe(listener);
+        const unsubscribe = [settings.subscribe(listener), codex.onChange(listener)];
         return () => {
           rechecks.delete(listener);
-          unsubscribe();
+          for (const stop of unsubscribe) stop();
         };
       },
     ),
@@ -63,9 +123,15 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.handle(deleteReadings, async () => {
-    await deleteAccounts(dataDir);
+    const now = Date.now();
+    await deleteSavedReadings(dataDir, now);
+    await codex.ignore(now);
     return {};
   });
 
-  return () => {};
+  return () => {
+    stopped = true;
+    unsubscribeSettings();
+    stopCodex?.();
+  };
 }

@@ -1,0 +1,395 @@
+import { watch, type FSWatcher } from "node:fs";
+import { open, readdir, stat } from "node:fs/promises";
+import path from "node:path";
+import { hashAccountKey } from "@getpaseo/plugin/server/usage";
+import { z } from "zod";
+import { replacedBy, sameReset, type Reading, type SavedWindow } from "../shared/quota.ts";
+import { chatgptPlan, chatgptWindow } from "./store.ts";
+
+/** A weekly limit cannot be open in a file untouched for longer. */
+const LOOK_BACK_MS = 7 * 86_400_000;
+const MAX_FILES = 500;
+/** Enough of a file's end to hold its last reply. Forked files are read whole. */
+const TAIL_BYTES = 256 * 1024;
+const CHUNK_BYTES = 1024 * 1024;
+/** Longer lines hold images or pasted files, never quota. */
+const MAX_LINE_BYTES = 1024 * 1024;
+const SETTLE_MS = 400;
+/** Catches what the watcher missed. */
+const RESCAN_MS = 5 * 60_000;
+const RESCAN_UNWATCHED_MS = 30_000;
+
+const metaSchema = z.object({
+  id: z.string(),
+  timestamp: z.iso.datetime(),
+  model_provider: z.string().nullish(),
+  creator_account_id: z.string().nullish(),
+  creator_user_id: z.string().nullish(),
+  forked_from_id: z.string().nullish(),
+});
+const slotSchema = z.object({ used_percent: z.number().min(0), window_minutes: z.number().positive(), resets_at: z.number() });
+const limitsSchema = z.object({
+  limit_id: z.string().nullish(),
+  plan_type: z.string().nullish(),
+  primary: z.unknown(),
+  secondary: z.unknown(),
+});
+
+interface Session {
+  home: string;
+  /** Null for a file that says nothing about a ChatGPT plan. */
+  meta: { id: string; createdAt: number; account: string | null } | null;
+  offset: number;
+  /** False in a fork until its own part starts. What comes before was copied from the parent. */
+  own: boolean;
+  /** The last numbers of each limit in this file. */
+  last: Map<string, SavedWindow>;
+}
+
+interface Observation {
+  session: Session;
+  at: string;
+  plan: string | null;
+  windows: { window: SavedWindow; repeated: boolean }[];
+  limitReached: boolean;
+  unreadable: boolean;
+}
+
+interface Known {
+  plan: string | null;
+  planAt: string;
+  windows: Map<string, SavedWindow>;
+  limitReached: Reading["limitReached"];
+  formatChanged: boolean;
+}
+
+/**
+ * ChatGPT quota from the session files Codex writes. They hold private chat, so only the lines named
+ * in `readLine` are parsed and only their quota fields leave this module. Nothing is saved: the
+ * files are the record.
+ */
+export class CodexQuota {
+  private readonly sessions = new Map<string, Session>();
+  private readonly known = new Map<string, Known>();
+  private readonly listeners = new Set<() => void>();
+  private queue: Promise<void> = Promise.resolve();
+  private ignoreBefore = 0;
+
+  /** Reads the sessions of the last week, or what was added to them since. */
+  async scan(homes: readonly string[], now = Date.now()): Promise<void> {
+    await this.enqueue(async () => {
+      const found = (await Promise.all(homes.map((home) => recentFiles(home, now)))).flat();
+      const newest = found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_FILES);
+      await this.read(newest);
+    });
+  }
+
+  /** Reads what was added to files that are known to have changed. */
+  async update(files: readonly { file: string; home: string }[]): Promise<void> {
+    await this.enqueue(() => this.read(files));
+  }
+
+  /** Forgets everything up to `at`, and does not read it again. */
+  async ignore(at: number): Promise<void> {
+    await this.enqueue(async () => {
+      this.ignoreBefore = Math.max(this.ignoreBefore, at);
+      this.known.clear();
+      this.notify();
+    });
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  readings(): Reading[] {
+    return [...this.known].map(([key, { plan, windows, limitReached, formatChanged }]) => ({
+      subscription: "chatgpt",
+      harness: "codex",
+      key: key || null,
+      label: "",
+      plan: chatgptPlan(plan),
+      windows: [...windows.values()],
+      completeAt: null,
+      limitReached,
+      formatChanged,
+      signedIn: false,
+    }));
+  }
+
+  /** The account that created the newest session in this home, which is most likely the one signed in. */
+  currentAccount(home: string): string | null {
+    let newest: Session["meta"] = null;
+    for (const session of this.sessions.values()) {
+      if (session.home === home && session.meta && session.meta.createdAt > (newest?.createdAt ?? 0)) newest = session.meta;
+    }
+    return newest?.account ?? null;
+  }
+
+  private enqueue(work: () => Promise<void>): Promise<void> {
+    const next = this.queue.then(work);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
+
+  private async read(files: readonly { file: string; home: string }[]): Promise<void> {
+    const observations: Observation[] = [];
+    for (const { file, home } of files) {
+      try {
+        observations.push(...(await this.readFile(file, home)));
+      } catch (error) {
+        // Codex may have moved the file to its archive. A path would name the user, so leave it out.
+        if (!isMissing(error)) console.error("Could not read a Codex session file", (error as Error).name);
+      }
+    }
+    observations.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    let changed = false;
+    for (const observation of observations) changed = this.apply(observation) || changed;
+    if (changed) this.notify();
+  }
+
+  private async readFile(file: string, home: string): Promise<Observation[]> {
+    const { size } = await stat(file);
+    let session = this.sessions.get(file);
+    if (session && size === session.offset) return [];
+    // A shorter file was replaced, so nothing known about it holds.
+    if (!session || size < session.offset) {
+      const first = await firstLine(file, size);
+      if (!first) return [];
+      session = startSession(home, first);
+      if (session.own) session.offset = Math.max(0, size - TAIL_BYTES);
+      this.sessions.set(file, session);
+    }
+    if (!session.meta) {
+      session.offset = size;
+      return [];
+    }
+    const observations: Observation[] = [];
+    const current = session;
+    current.offset = await readLines(file, current.offset, size, (line) => {
+      const observation = readLine(line, current);
+      if (observation) observations.push(observation);
+    });
+    return observations;
+  }
+
+  private apply({ session, at, plan, windows, limitReached, unreadable }: Observation): boolean {
+    if (Date.parse(at) <= this.ignoreBefore) return false;
+    const key = this.accountAt(session, at) ?? "";
+    const known: Known = this.known.get(key) ?? {
+      plan: null,
+      planAt: "",
+      windows: new Map(),
+      limitReached: null,
+      formatChanged: false,
+    };
+    this.known.set(key, known);
+    if (plan && at >= known.planAt) Object.assign(known, { plan, planAt: at });
+    for (const { window, repeated } of windows) {
+      const saved = known.windows.get(window.id);
+      if (saved && Date.parse(saved.observedAt) >= Date.parse(at)) continue;
+      // Codex can write its last numbers again without asking. Another session may know better.
+      const older = saved && sameReset(saved.resetsAt, window.resetsAt) && window.usedPct < saved.usedPct;
+      if (repeated && older) continue;
+      known.windows.set(window.id, { ...window, replaced: replacedBy(saved, window) });
+    }
+    if (limitReached) known.limitReached = { at, resetsAt: null };
+    if (windows.length > 0 || unreadable) known.formatChanged = unreadable;
+    return true;
+  }
+
+  /**
+   * The file names the account that created the session, and keeps it when another account resumes
+   * it. Once another account has created a session, an older one may run on either.
+   */
+  private accountAt({ home, meta }: Session, at: string): string | null {
+    if (!meta?.account) return null;
+    const time = Date.parse(at);
+    for (const other of this.sessions.values()) {
+      if (other.home !== home || !other.meta?.account || other.meta.account === meta.account) continue;
+      if (other.meta.createdAt > meta.createdAt && other.meta.createdAt <= time) return null;
+    }
+    return meta.account;
+  }
+}
+
+function startSession(home: string, line: Buffer): Session {
+  const session: Session = { home, meta: null, offset: 0, own: true, last: new Map() };
+  const parsed = metaSchema.safeParse(parse(line)?.payload);
+  if (!parsed.success) return session;
+  const { id, timestamp, model_provider: provider, creator_account_id: account, creator_user_id: user } = parsed.data;
+  // Another provider can send the same fields about an account of its own.
+  if (provider && provider !== "openai") return session;
+  session.meta = {
+    id,
+    createdAt: Date.parse(timestamp),
+    account: account ? hashAccountKey(`${account}:${user ?? ""}`) : null,
+  };
+  session.own = !parsed.data.forked_from_id;
+  return session;
+}
+
+function parse(line: Buffer): { timestamp?: unknown; type?: unknown; payload?: Record<string, unknown> } | null {
+  try {
+    const value = JSON.parse(line.toString("utf8"));
+    return value && typeof value === "object" && value.payload && typeof value.payload === "object" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const USED_LINES = ['"token_count"', '"thread_settings_applied"', '"usage_limit_exceeded"'];
+
+function readLine(line: Buffer, session: Session): Observation | null {
+  if (!USED_LINES.some((name) => line.includes(name))) return null;
+  const message = parse(line);
+  // Chat content can quote these names, so only the line's own type counts.
+  if (message?.type !== "event_msg" || !message.payload) return null;
+  const { payload } = message;
+  if (payload.type === "thread_settings_applied" && payload.thread_id === session.meta?.id) session.own = true;
+  const at = z.iso.datetime().safeParse(message.timestamp);
+  if (!session.own || !at.success) return null;
+  const base = { session, at: at.data, plan: null, windows: [], limitReached: false, unreadable: false };
+  if (payload.type === "task_complete") {
+    const error = payload.error as { codex_error_info?: unknown } | null | undefined;
+    return error?.codex_error_info === "usage_limit_exceeded" ? { ...base, limitReached: true } : null;
+  }
+  if (payload.type !== "token_count" || !payload.rate_limits) return null;
+  return readLimits(payload.rate_limits, base);
+}
+
+function readLimits(value: unknown, base: Observation): Observation | null {
+  const limits = limitsSchema.safeParse(value);
+  if (!limits.success) return { ...base, unreadable: true };
+  const { limit_id: limit, plan_type: plan, primary, secondary } = limits.data;
+  const slots = [primary, secondary].filter((slot) => slot != null);
+  // Null means "not reported", as in a refused request. It never clears a number.
+  if (slots.length === 0) return null;
+  const windows = slots.flatMap((slot) => {
+    const parsed = slotSchema.safeParse(slot);
+    if (!parsed.success) return [];
+    const { used_percent: usedPct, window_minutes: minutes, resets_at: reset } = parsed.data;
+    const window = {
+      ...chatgptWindow(limit ?? "codex", minutes),
+      usedPct,
+      resetsAt: new Date(reset * 1000).toISOString(),
+      observedAt: base.at,
+      replaced: null,
+    };
+    const last = base.session.last.get(window.id);
+    base.session.last.set(window.id, window);
+    const repeated = last !== undefined && last.usedPct === usedPct && sameReset(last.resetsAt, window.resetsAt);
+    return [{ window, repeated }];
+  });
+  return { ...base, plan: plan ?? null, windows, unreadable: windows.length === 0 };
+}
+
+const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+const isSession = (name: string) => /(?:^|[\\/])rollout-[^\\/]+\.jsonl$/.test(name);
+const sessionsDir = (home: string) => path.join(home, "sessions");
+
+async function recentFiles(home: string, now: number) {
+  const directory = sessionsDir(home);
+  const names = await readdir(directory, { recursive: true }).catch(() => []);
+  const files = await Promise.all(
+    names.filter(isSession).map(async (name) => {
+      const file = path.join(directory, name);
+      const info = await stat(file).catch(() => null);
+      return info && now - info.mtimeMs < LOOK_BACK_MS ? [{ file, home, modifiedAt: info.mtimeMs }] : [];
+    }),
+  );
+  return files.flat();
+}
+
+async function firstLine(file: string, size: number): Promise<Buffer | null> {
+  const handle = await open(file, "r");
+  try {
+    const buffer = Buffer.alloc(Math.min(size, MAX_LINE_BYTES));
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const end = buffer.subarray(0, bytesRead).indexOf(10);
+    return end === -1 ? null : buffer.subarray(0, end);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Calls back for each complete line and returns where the next one starts. */
+async function readLines(file: string, from: number, to: number, onLine: (line: Buffer) => void): Promise<number> {
+  const handle = await open(file, "r");
+  try {
+    let next = from;
+    let pending: Buffer[] = [];
+    let pendingBytes = 0;
+    for (let position = from; position < to; ) {
+      const chunk = Buffer.alloc(Math.min(CHUNK_BYTES, to - position));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      if (bytesRead === 0) break;
+      const data = chunk.subarray(0, bytesRead);
+      let start = 0;
+      for (let end = data.indexOf(10); end !== -1; end = data.indexOf(10, start)) {
+        const part = data.subarray(start, end);
+        if (pendingBytes + part.length <= MAX_LINE_BYTES) onLine(pendingBytes ? Buffer.concat([...pending, part]) : part);
+        pending = [];
+        pendingBytes = 0;
+        start = end + 1;
+        next = position + start;
+      }
+      const rest = data.subarray(start);
+      pendingBytes += rest.length;
+      if (pendingBytes <= MAX_LINE_BYTES) pending.push(rest);
+      else pending = [];
+      position += bytesRead;
+    }
+    return next;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Keeps `quota` current while Codex writes. Returns the cleanup. */
+export function watchCodex(quota: CodexQuota, homes: readonly string[]): () => void {
+  const changed = new Map<string, string>();
+  let settle: NodeJS.Timeout | undefined;
+  let unwatched = false;
+  const report = (error: unknown) => console.error("Could not read Codex sessions", error);
+  const flush = () => {
+    settle = undefined;
+    const files = [...changed].map(([file, home]) => ({ file, home }));
+    changed.clear();
+    quota.update(files).catch(report);
+  };
+  const watchers = homes.flatMap((home): FSWatcher[] => {
+    const directory = sessionsDir(home);
+    try {
+      const watcher = watch(directory, { recursive: true }, (_event, name) => {
+        if (!name || !isSession(name)) return;
+        changed.set(path.join(directory, name), home);
+        // Not restarted by later changes, or a long reply would hold back the reading.
+        settle ??= setTimeout(flush, SETTLE_MS);
+      });
+      watcher.on("error", () => (unwatched = true));
+      return [watcher];
+    } catch {
+      // Codex has not run here yet.
+      unwatched = true;
+      return [];
+    }
+  });
+  let lastScan = Date.now();
+  quota.scan(homes).catch(report);
+  const rescan = setInterval(() => {
+    if (Date.now() - lastScan < (unwatched ? RESCAN_UNWATCHED_MS : RESCAN_MS)) return;
+    lastScan = Date.now();
+    quota.scan(homes).catch(report);
+  }, RESCAN_UNWATCHED_MS);
+  return () => {
+    clearTimeout(settle);
+    clearInterval(rescan);
+    for (const watcher of watchers) watcher.close();
+  };
+}

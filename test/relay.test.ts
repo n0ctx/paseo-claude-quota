@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { RELAY_SOURCE } from "../server/relay-source.ts";
-import { readAccount, readSignedInAccount } from "../server/accounts.ts";
+import { readReadings } from "../server/snapshot.ts";
+import { combine } from "../shared/quota.ts";
 
 const RELAY = path.join(import.meta.dirname, "../server/relay.mjs");
 const RESET = Math.floor(Date.now() / 1000) + 7200;
@@ -52,14 +53,57 @@ function run(
   });
 }
 async function saved(s: ReturnType<typeof setup>) {
-  const account = await readSignedInAccount({ HOME: s.home });
-  return account && readAccount(s.data, account.key);
+  const [current] = await readReadings(s.data, { readings: () => [] }, { HOME: s.home });
+  // An account without a reading is listed too, with nothing in it.
+  return current && (current.windows.length > 0 || current.formatChanged) ? combine("a", [current], Date.now()) : null;
 }
 const percentages = async (s: ReturnType<typeof setup>) =>
   (await saved(s))?.windows.map((window) => window.usedPct) ?? null;
 
 test("the embedded relay matches relay.mjs", () => {
-  assert.equal(RELAY_SOURCE, readFileSync(RELAY, "utf8"), "run `npm run build:relay`");
+  assert.equal(RELAY_SOURCE, readFileSync(RELAY, "utf8"), "run `npm run build:collectors`");
+});
+
+test("a limit the account no longer has goes away once it resets", async () => {
+  const s = setup();
+  const soon = Math.floor(Date.now() / 1000) + 2;
+  run(s, init("a@example.invalid") + event({ five_hour: { utilization: 0.8, resetsAt: soon }, seven_day: { utilization: 0.2, resetsAt: RESET } }));
+  run(s, init("a@example.invalid") + event({ seven_day: { utilization: 0.3, resetsAt: RESET } }));
+  assert.deepEqual(await percentages(s), [80, 30], "it still counts until then");
+  await new Promise((resolve) => setTimeout(resolve, soon * 1000 - Date.now() + 50));
+  assert.deepEqual(await percentages(s), [30]);
+});
+
+test("a limit that was unreadable is not taken as gone", async () => {
+  const s = setup();
+  const soon = Math.floor(Date.now() / 1000) + 2;
+  run(s, init("a@example.invalid") + event({ five_hour: { utilization: 0.8, resetsAt: soon }, seven_day: { utilization: 0.2, resetsAt: RESET } }));
+  run(s, init("a@example.invalid") + event({ five_hour: { utilization: "?", resetsAt: soon }, seven_day: { utilization: 0.3, resetsAt: RESET } }));
+  await new Promise((resolve) => setTimeout(resolve, soon * 1000 - Date.now() + 50));
+  assert.deepEqual(await percentages(s), [null, 30]);
+});
+
+test("remembers a period that ended before its time", async () => {
+  const s = setup();
+  const week = (utilization: number, resetsAt: number) => event({ seven_day: { utilization, resetsAt } });
+  const later = RESET + 6 * 86_400;
+  run(s, init("a@example.invalid") + week(0.67, RESET) + week(0.02, later) + week(0.03, later));
+  assert.equal(Date.parse((await saved(s))!.windows[0]!.resetEarlyAt!), (later - 7 * 86_400) * 1000);
+});
+
+test("keeps limits it has not seen before", async () => {
+  const s = setup();
+  const limit = { utilization: 0.1, resetsAt: RESET };
+  run(s, init("a@example.invalid") + event({ seven_day_fable: limit, five_hour: limit, seven_day: limit, status: "allowed", ["x/../y"]: limit, monthly: limit }));
+  assert.deepEqual((await saved(s))?.windows.map((w) => [w.id, w.scope]), [["five_hour", null], ["seven_day", null], ["seven_day_fable", "Fable"], ["monthly", "Monthly"]]);
+});
+
+test("stops saving when Claude is turned off while a session runs", async () => {
+  const s = setup();
+  run(s, init("a@example.invalid") + both(0.4, 0.1));
+  writeFileSync(path.join(s.data, "off-claude-code"), "");
+  run(s, init("a@example.invalid") + both(0.9, 0.9));
+  assert.deepEqual(await percentages(s), [40, 10]);
 });
 
 test("saves both windows for the signed-in account", async () => {
