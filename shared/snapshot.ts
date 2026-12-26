@@ -28,6 +28,8 @@ const builtInSchema = z.object({
   status: z.enum(["active", "usage-off", "off"]),
   /** Providers whose Claude command lets it in. Empty while on if the Claude provider is disabled. */
   providers: z.array(z.string()),
+  /** Providers it could read again if this plugin's flag left their command. */
+  restorable: z.array(z.string()),
 });
 
 export const snapshotSchema = z.object({
@@ -56,6 +58,13 @@ export const quotaWatch = defineSubscription({
   name: "quota.watch",
   input: z.object({}),
   event: snapshotSchema,
+});
+
+/** Sends watchers a fresh snapshot after the settings screen edits Paseo's config. */
+export const recheck = defineRpc({
+  name: "snapshot.recheck",
+  input: z.object({}),
+  output: z.object({}),
 });
 
 export const deleteReadings = defineRpc({

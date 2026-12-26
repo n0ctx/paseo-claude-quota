@@ -6,7 +6,7 @@ import { relayWrap } from "./server/launch.ts";
 import { discover, fetchReport, inputSchema } from "./server/usage.ts";
 import { watchSnapshot } from "./server/watch.ts";
 import { displaySettings, fallbackDisplay, STALE_AFTER_MS } from "./shared/settings.ts";
-import { deleteReadings, quotaWatch } from "./shared/snapshot.ts";
+import { deleteReadings, quotaWatch, recheck } from "./shared/snapshot.ts";
 
 export default function contribute(server: PluginServerContext) {
   const paseoHome = process.env.PASEO_HOME || path.join(homedir(), ".paseo");
@@ -26,7 +26,8 @@ export default function contribute(server: PluginServerContext) {
 
   server.registerUsageSource({
     id: "claude-quota",
-    label: "Claude",
+    // Paseo's own source is "Claude", and both can be on.
+    label: "Claude Quota",
     icon: "shared/icon.svg",
     providers: ["claude"],
     locatorEnvKeys: ["CLAUDE_CONFIG_DIR"],
@@ -35,18 +36,31 @@ export default function contribute(server: PluginServerContext) {
     discover: async (scope) => discover(scope, dataDir, process.env, (await readDisplay()).showEmail),
     fetch: async (input) => {
       const { staleAfter } = await readDisplay();
-      return fetchReport(input, dataDir, paseoHome, STALE_AFTER_MS[staleAfter]);
+      return fetchReport(input, dataDir, STALE_AFTER_MS[staleAfter]);
     },
   });
 
+  const rechecks = new Set<() => void>();
   server.handle(quotaWatch, (_input, { push }) =>
     watchSnapshot(
       dataDir,
       async () => readSnapshot({ dataDir, paseoHome, env: process.env, showEmail: (await readDisplay()).showEmail }),
       (snapshot) => void push(snapshot),
-      (listener) => settings.subscribe(listener),
+      (listener) => {
+        rechecks.add(listener);
+        const unsubscribe = settings.subscribe(listener);
+        return () => {
+          rechecks.delete(listener);
+          unsubscribe();
+        };
+      },
     ),
   );
+
+  server.handle(recheck, () => {
+    for (const listener of rechecks) listener();
+    return {};
+  });
 
   server.handle(deleteReadings, async () => {
     await deleteAccounts(dataDir);

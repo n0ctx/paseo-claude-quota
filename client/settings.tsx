@@ -11,9 +11,9 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { Text, View } from "react-native";
-import { isolatedCommand } from "../shared/launch-command.ts";
+import { commandChanges } from "../shared/launch-command.ts";
 import { displaySettings, type Display } from "../shared/settings.ts";
-import { deleteReadings, type Snapshot } from "../shared/snapshot.ts";
+import { deleteReadings, recheck, type Snapshot } from "../shared/snapshot.ts";
 import { AccountSection, hostNote, Notice, type Theme } from "./account.tsx";
 import { useMessages } from "./messages.ts";
 import type { MergedSnapshot } from "./newest.ts";
@@ -125,22 +125,25 @@ function DisplaySection() {
 function BuiltInRow({ snapshot }: { snapshot: Snapshot | null }) {
   const { t } = useMessages();
   const paseo = usePaseo();
-  const toast = useToast();
+  const refresh = useRpc(recheck);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const label = t("settings.builtIn");
   if (!snapshot) return <SettingsRow label={label} hint={t("settings.builtInUnknown")} />;
-  const { status, providers } = snapshot.builtIn;
-  if (status === "off" || done) return <SettingsRow label={label} hint={t("settings.builtInOff")} />;
-  const state = t(status === "active" ? "settings.builtInActive" : "settings.builtInUsageOff");
-  if (providers.length === 0) {
-    return <SettingsRow label={label} hint={`${state} ${t("settings.claudeDisabled")}`} />;
+  const { status, providers, restorable } = snapshot.builtIn;
+  const on = status !== "off";
+  const state = {
+    active: t("settings.builtInActive"),
+    "usage-off": t("settings.builtInUsageOff"),
+    off: t("settings.builtInOff"),
+  }[status];
+  const targets = on ? providers : restorable;
+  if (targets.length === 0) {
+    const reason = t(on ? "settings.claudeDisabled" : "settings.builtInCustom");
+    return <SettingsRow label={label} hint={`${state} ${reason}`} />;
   }
-  // Nothing replaces the built-in numbers on a host the plugin cannot collect from.
-  if (!snapshot.collects) return <SettingsRow label={label} hint={state} />;
 
-  const turnOff = async () => {
+  const change = async () => {
     setBusy(true);
     setError(null);
     try {
@@ -149,13 +152,8 @@ function BuiltInRow({ snapshot }: { snapshot: Snapshot | null }) {
         const command = config.providers[id]?.command;
         return Array.isArray(command) ? command.map(String) : undefined;
       };
-      const changes = providers.map((id) => [
-        id,
-        { command: isolatedCommand(commandOf(id) ?? commandOf("claude")) },
-      ]);
-      await paseo.config.patch({ providers: Object.fromEntries(changes) });
-      setDone(true);
-      toast.show(t("settings.turnedOff"), { variant: "success" });
+      await paseo.config.patch({ providers: commandChanges(!on, targets, commandOf) });
+      await refresh({});
     } catch (cause) {
       setError(errorText(cause));
     } finally {
@@ -163,12 +161,12 @@ function BuiltInRow({ snapshot }: { snapshot: Snapshot | null }) {
     }
   };
   return (
-    <SettingsAction
+    <SettingsSwitch
       label={label}
-      hint={`${state} ${t("settings.turnOffHint")}`}
+      hint={`${state} ${t("settings.builtInHint")}`}
       error={error}
-      actionLabel={t("settings.turnOff")}
-      onPress={() => void turnOff()}
+      value={on}
+      onValueChange={() => void change()}
       disabled={busy}
     />
   );

@@ -13,7 +13,7 @@ import { deleteAccounts, listAccounts, pruneAccounts, readAccount, readBuiltIn, 
 import { relayWrap } from "../server/launch.ts";
 import { discover, NO_DATA_YET, toReport } from "../server/usage.ts";
 import { watchSnapshot } from "../server/watch.ts";
-import { isolatedCommand } from "../shared/launch-command.ts";
+import { commandChanges, isolatedCommand, sharedCommand } from "../shared/launch-command.ts";
 import { defaultDisplay, fallbackDisplay, STALE_AFTER_MS } from "../shared/settings.ts";
 import { collectedAt, type AccountQuota, type Snapshot } from "../shared/snapshot.ts";
 
@@ -89,7 +89,7 @@ test("report: values, first run, stale, and warnings", async () => {
   const data = temp();
   save(data, A, 60, 600);
   const account = (await readAccount(data, A, NOW))!;
-  const report = toReport(account, false, HOUR, NOW);
+  const report = toReport(account, HOUR, NOW);
   assert.equal(report.status, "available");
   if (report.status !== "available") return;
   assert.deepEqual(report.windows.map((w) => [w.id, w.usedPct, w.resetsAt]), [
@@ -98,9 +98,9 @@ test("report: values, first run, stale, and warnings", async () => {
   ]);
   assert.equal(report.observedAt, at(-90));
   assert.deepEqual(report.details?.map((d) => [d.id, d.tone]), [["collected", "warning"]]);
-  const warned = toReport({ ...account, formatChanged: true }, true, HOUR, NOW);
-  assert.deepEqual(warned.status === "available" && warned.details?.map((d) => d.id), ["collected", "format", "built-in"]);
-  assert.deepEqual(toReport(null, false, HOUR, NOW), {
+  const warned = toReport({ ...account, formatChanged: true }, HOUR, NOW);
+  assert.deepEqual(warned.status === "available" && warned.details?.map((d) => d.id), ["collected", "format"]);
+  assert.deepEqual(toReport(null, HOUR, NOW), {
     status: "unavailable",
     problem: { kind: "no_quota", detail: NO_DATA_YET },
   });
@@ -177,7 +177,7 @@ test("prunes accounts without a reading for 30 days", async () => {
 test("pushes the snapshot at once and again after a file changes", async () => {
   const data = temp();
   const pushed: Snapshot[] = [];
-  const read = async () => ({ accounts: await listAccounts(data, null, NOW), builtIn: { status: "off" as const, providers: [] }, collects: true, showEmail: true });
+  const read = async () => ({ accounts: await listAccounts(data, null, NOW), builtIn: { status: "off" as const, providers: [], restorable: [] }, collects: true, showEmail: true });
   const stop = watchSnapshot(data, read, (snapshot) => pushed.push(snapshot));
   await new Promise((resolve) => setTimeout(resolve, 200));
   save(data, A, 60, 600);
@@ -198,7 +198,7 @@ test("still pushes when the directory cannot be watched", async () => {
   const file = path.join(temp(), "file");
   writeFileSync(file, "");
   const pushed: Snapshot[] = [];
-  const stop = watchSnapshot(file, async () => ({ accounts: [], builtIn: { status: "off" as const, providers: [] }, collects: true, showEmail: true }), (s) => pushed.push(s));
+  const stop = watchSnapshot(file, async () => ({ accounts: [], builtIn: { status: "off" as const, providers: [], restorable: [] }, collects: true, showEmail: true }), (s) => pushed.push(s));
   await new Promise((resolve) => setTimeout(resolve, 50));
   stop();
   assert.equal(pushed.length, 1);
@@ -283,7 +283,7 @@ function hostWith(...accounts: Partial<AccountQuota>[]): Snapshot {
   const base = { key: A, label: "a", plan: null, windows: [], collectedAt: null, formatChanged: false, signedIn: true };
   return {
     accounts: accounts.map((account) => ({ ...base, ...account, collectedAt: collectedAt(account.windows ?? []) })),
-    builtIn: { status: "off", providers: [] },
+    builtIn: { status: "off", providers: [], restorable: [] },
     collects: true,
     showEmail: true,
   };
@@ -477,4 +477,41 @@ test("a slow check never overwrites a newer one", async () => {
   await new Promise((resolve) => setTimeout(resolve, 150));
   stop();
   assert.deepEqual(pushed, [true, false]);
+});
+
+test("the built-in source can be turned on again exactly as it was", () => {
+  for (const command of [["claude"], ["/opt/claude", "--verbose"], ["claude", "--", "x"]]) {
+    assert.deepEqual(sharedCommand(isolatedCommand(command)), command);
+  }
+  // A flag the user wrote stays.
+  assert.equal(sharedCommand(["claude", "--setting-sources", "user"]), null);
+  assert.equal(sharedCommand(["claude", "--", "--setting-sources=user,project,local"]), null);
+  assert.equal(sharedCommand(undefined), null);
+});
+
+test("offers to turn the built-in source on only where that would work", async () => {
+  const flagged = ["claude", "--setting-sources=user,project,local"];
+  const restorable = async (providers: object) => {
+    const directory = temp();
+    writeFileSync(path.join(directory, "config.json"), JSON.stringify({ agents: { providers } }));
+    return (await readBuiltIn(directory, {})).restorable;
+  };
+  assert.deepEqual(await restorable({ claude: { command: flagged } }), ["claude"]);
+  assert.deepEqual(await restorable({ claude: { command: flagged }, alt: { extends: "claude", command: flagged } }), ["claude", "alt"]);
+  assert.deepEqual(await restorable({ claude: { command: [...flagged, "--bare"] } }), []);
+  assert.deepEqual(await restorable({ claude: { command: flagged, env: { ANTHROPIC_API_KEY: "x" } } }), []);
+  assert.deepEqual(await restorable({ claude: { command: ["claude"] } }), []);
+});
+
+test("switching the built-in source off and on leaves every provider as it was", () => {
+  const flag = "--setting-sources=user,project,local";
+  const commands: Record<string, string[] | undefined> = { claude: ["/opt/a"], own: ["/opt/b", "--x"], inherits: undefined };
+  const ids = Object.keys(commands);
+  const off = commandChanges(false, ids, (id) => commands[id]);
+  assert.deepEqual(off, { claude: { command: ["/opt/a", flag] }, own: { command: ["/opt/b", "--x", flag] } });
+  const saved = new Map(Object.entries(off));
+  const on = commandChanges(true, [...saved.keys()], (id) => saved.get(id)?.command);
+  assert.deepEqual(on, { claude: { command: ["/opt/a"] }, own: { command: ["/opt/b", "--x"] } });
+  // Alone, an inheriting provider needs its own command.
+  assert.deepEqual(commandChanges(false, ["inherits"], (id) => commands[id]), { inherits: { command: ["/opt/a", flag] } });
 });

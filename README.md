@@ -5,7 +5,7 @@
 A [Paseo](https://paseo.sh) plugin that shows Claude quota collected from your normal sessions. It never reads your login token, calls Anthropic, or starts Claude to get a reading. The interface comes in English and Simplified Chinese, except the card in Paseo's Usage view, which is in English.
 
 - **Sidebar:** a Claude row with the 5-hour and weekly limits. Once a limit is used up, its percentage becomes the time left until it resets. Select the row for reset times and the age of the reading. It works even when Usage is turned off in Paseo.
-- **Usage:** a Claude card in Paseo's own Usage view, when Usage is turned on.
+- **Usage:** a Claude Quota card in Paseo's own Usage view, when Usage is turned on.
 - **Settings:** choose which limits the sidebar shows, whether percentages mean used or left, when a reading counts as old, and whether to show the account email.
 
 ## Why
@@ -24,19 +24,22 @@ The plugin reads these files on the host where Claude runs:
 - The `env` section of Claude Code's user and project settings, to skip sessions that use an API key or another provider. The plugin checks the same settings in the session's environment variables. Keys and tokens there are only checked for being set. They are never used, saved or sent.
 - Paseo's `config.json`, for the Usage switch and the Claude providers' commands and environment, to tell whether the built-in Claude source is on.
 
-It saves the email, plan name, percentages and reset times on that host, in a file only your user can read. Your connected Paseo apps receive them from the host. Nothing is sent anywhere else. While Usage is on, anyone with read access to the host sees the email on the Claude card, unless you turn off **Show account email**.
+It saves the email, plan name, percentages and reset times on that host, in a file only your user can read. Your connected Paseo apps receive them from the host. Nothing is sent anywhere else. While Usage is on, anyone with read access to the host sees the email on the Claude Quota card, unless you turn off **Show account email**.
 
 ## Install
 
 Requires macOS or Linux and Paseo 0.22.4 or later.
 
 1. **Install the plugin** with `paseo plugin add git:n0ctx/paseo-claude-quota`. The app asks once per device whether to allow it.
-2. **Turn off Paseo's built-in Claude source.** Open Settings → Plugins → Claude Quota and select **Turn off**. Otherwise Paseo still reads your login and queries Anthropic whenever Usage is on.
-3. **Reopen running Claude sessions.** Only sessions opened after the install are collected.
+2. **Reopen running Claude sessions.** Only sessions opened after the install are collected.
 
-Paseo has no switch for its built-in source, but the source skips the local login when the Claude command contains `--setting-sources`. The button adds that flag to `agents.providers.claude.command` in Paseo's config. Paseo already passes the same flag and value to Claude, so Claude loads the same settings as before.
+## With Paseo's built-in Claude usage
 
-The button covers the Claude provider and any provider that extends it with its own command. Two cases need another fix: while the Claude provider is disabled, only turning off Usage stops the built-in source, and if you signed in to a Claude subscription inside Pi with `/login`, Paseo reads that login from Pi's own `auth.json`. Pi with an API key is not affected.
+Both can be on. With Usage on, Paseo then shows two cards: its own **Claude**, which is live because it reads your login and queries Anthropic, and **Claude Quota**, which shows the last collected reading. Claude Quota never uses the built-in numbers.
+
+To use only the passive one, open Settings → Plugins → Claude Quota and turn off **Paseo's built-in Claude usage**. You can turn it back on there. Claude sessions that were already open keep the old setting until you reopen them. Paseo has no switch of its own for this, but its source skips the local login when the Claude command contains `--setting-sources`. The switch adds or removes that flag in `agents.providers.claude.command` in Paseo's config. Paseo already passes the same flag and value to Claude, so Claude loads the same settings either way.
+
+The switch covers the Claude provider and any provider that extends it with its own command. Two cases need another fix: while the Claude provider is disabled, only turning off Usage stops the built-in source, and if you signed in to a Claude subscription inside Pi with `/login`, Paseo reads that login from Pi's own `auth.json`. Pi with an API key is not affected.
 
 ## What to expect
 
@@ -49,14 +52,14 @@ The button covers the Claude provider and any provider that extends it with its 
 
 ## After updating Paseo or Claude Code
 
-1. With Usage on, run `paseo usage ls`. A second Claude entry with source `claude` means the built-in source is active again.
+1. If you turned the built-in source off, run `paseo usage ls` with Usage on. An entry with source `claude` means it is active again.
 2. After one Claude reply, check that "Collected" in the sidebar row is recent.
 
 ## Turn it off
 
 - **Disable:** `paseo plugin disable claude-quota`. New sessions start without the relay.
 - **Uninstall:** `paseo plugin remove claude-quota`, then delete `~/.paseo/plugin-data/claude-quota` once no Claude session is running. To remove only the saved numbers, use **Delete** in the plugin's settings first.
-- **Bring back the built-in source:** in `~/.paseo/config.json`, remove `--setting-sources=user,project,local` from `agents.providers.claude.command`. If only `claude` is left there, remove `command` too. Credential reads and API calls then start again whenever Usage is on.
+- **Before uninstalling,** turn **Paseo's built-in Claude usage** back on if you want it. After uninstalling, remove `--setting-sources=user,project,local` from `agents.providers.claude.command` in `~/.paseo/config.json` instead.
 
 ## Develop
 

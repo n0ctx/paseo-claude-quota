@@ -12,7 +12,6 @@ import type { AccountQuota } from "../shared/snapshot.ts";
 import {
   listAccounts,
   readAccount,
-  readBuiltIn,
   readSignedInAccount,
   usesOtherCredentials,
 } from "./accounts.ts";
@@ -52,16 +51,14 @@ export async function discover(
 export async function fetchReport(
   input: unknown,
   dataDir: string,
-  paseoHome: string,
   staleAfterMs: number,
 ): Promise<UsageReport> {
   const account = await readAccount(dataDir, inputSchema.parse(input).accountKey);
-  return toReport(account, (await readBuiltIn(paseoHome)).status === "active", staleAfterMs);
+  return toReport(account, staleAfterMs);
 }
 
 export function toReport(
   account: AccountQuota | null,
-  builtInActive: boolean,
   staleAfterMs: number,
   now = Date.now(),
 ): UsageReport {
@@ -78,9 +75,6 @@ export function toReport(
   ];
   if (account.formatChanged) {
     details.push({ id: "format", label: "Quota format", value: "Changed in Claude Code", tone: "warning" });
-  }
-  if (builtInActive) {
-    details.push({ id: "built-in", label: "Built-in Claude source", value: "Still active", tone: "danger" });
   }
   return {
     status: "available",

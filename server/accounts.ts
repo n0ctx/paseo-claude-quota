@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { hashAccountKey, isWrapperLaunch } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
+import { sharedCommand } from "../shared/launch-command.ts";
 import { collectedAt, type AccountQuota, type BuiltIn, type QuotaWindow, type Snapshot } from "../shared/snapshot.ts";
 
 const PRUNE_AFTER_MS = 30 * 86_400_000;
@@ -193,12 +194,19 @@ export function builtInState(config: PaseoConfig | null, env: NodeJS.ProcessEnv)
     ([, provider]) => provider.extends === "claude" && provider.enabled !== false,
   );
   if (!disabled) candidates.unshift(["claude", claude]);
-  const providers = candidates
-    .filter(([, provider]) => exposesLogin(provider, claude, env))
-    .map(([id]) => id);
+  const exposed = (list: [string, Provider][], base: Provider) =>
+    list.filter(([, provider]) => exposesLogin(provider, base, env)).map(([id]) => id);
+  const providers = exposed(candidates, claude);
+  const restorable = exposed(
+    candidates.flatMap(([id, provider]): [string, Provider][] => {
+      const command = sharedCommand(provider.command);
+      return command ? [[id, { ...provider, command }]] : [];
+    }),
+    claude,
+  );
   // With the Claude provider disabled, the source falls back to the default login.
-  if (!disabled && providers.length === 0) return { status: "off", providers };
-  return { status: config?.daemon?.usage?.enabled === false ? "usage-off" : "active", providers };
+  if (!disabled && providers.length === 0) return { status: "off", providers, restorable };
+  return { status: config?.daemon?.usage?.enabled === false ? "usage-off" : "active", providers, restorable };
 }
 
 export const readBuiltIn = async (paseoHome: string, env: NodeJS.ProcessEnv = process.env) =>

@@ -73,21 +73,6 @@ export function createQuotaRow(openSettings: () => void) {
             />
           </View>
         ))}
-        {snapshot.builtIn.status === "active" ? (
-          <Notice theme={theme} text={t("builtInActive")}>
-            <Pressable accessibilityRole="link" hitSlop={8} onPress={showSettings}>
-              <Text
-                style={{
-                  color: theme.colors.foreground,
-                  fontSize: theme.fontSize?.sm ?? 13,
-                  textDecorationLine: "underline",
-                }}
-              >
-                {t("turnOffInSettings")}
-              </Text>
-            </Pressable>
-          </Notice>
-        ) : null}
       </ScrollView>
     );
   }

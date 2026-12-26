@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Works side by side with Paseo's built-in Claude usage: each has its own card, and the warnings about the built-in one are gone.
+- The built-in Claude usage can be turned on again in settings, not only off.
+- The plugin's card in Usage is now called Claude Quota.
+
 ## 0.0.2
 
 - With several hosts on the same Claude account, the sidebar and settings show the newest reading of each limit from all connected hosts.
