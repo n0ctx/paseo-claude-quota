@@ -26,9 +26,11 @@ export default {
   limitReached: "{{time}} 触达了限额。那次回复没有给出百分比。",
   otherHosts: "这台主机没有自己的 {{name}} 数据。这些数字来自其他已连接的主机。",
   pace: {
-    under: "比匀速少用 {{value}} 个百分点",
-    over: "比匀速多用 {{value}} 个百分点",
+    under: "比匀速少用 {{points}}",
+    over: "比匀速多用 {{points}}",
     even: "和匀速一致",
+    point: "{{value}} 个百分点",
+    points: "{{value}} 个百分点",
   },
   scopedLimits: "单个模型和功能的额度",
   spent: {

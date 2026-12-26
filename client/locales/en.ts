@@ -26,9 +26,11 @@ export default {
   limitReached: "A limit was reached {{time}}. The reply gave no percentage.",
   otherHosts: "This host has no {{name}} reading of its own. These numbers come from your other connected hosts.",
   pace: {
-    under: "{{value}} points under an even pace",
-    over: "{{value}} points over an even pace",
+    under: "{{points}} under an even pace",
+    over: "{{points}} over an even pace",
     even: "On an even pace",
+    point: "{{value}} point",
+    points: "{{value}} points",
   },
   scopedLimits: "Limits on single models and features",
   spent: {

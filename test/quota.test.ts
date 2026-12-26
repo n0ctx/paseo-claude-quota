@@ -267,5 +267,5 @@ test("an even pace is measured when the number was collected", () => {
   assert.deepEqual([share(five(0, 0, 150)), share(five(100, 0, 150)), share(five(40, -60, -1))], [null, null, null]);
   assert.equal(share({ ...five(40, 0, 150), durationSeconds: null }), null);
   assert.equal(share(five(40, 0, 400)), 0, "a reset further away than the period is long");
-  assert.deepEqual([paceNote(40, 53.2, t), paceNote(60, 52, t), paceNote(50.3, 50, t)], ["13 points under an even pace", "8 points over an even pace", "On an even pace"]);
+  assert.deepEqual([paceNote(40, 53.2, t), paceNote(60, 52, t), paceNote(50.3, 50, t), paceNote(51, 50, t)], ["13 points under an even pace", "8 points over an even pace", "On an even pace", "1 point over an even pace"]);
 });

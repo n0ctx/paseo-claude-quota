@@ -54,17 +54,17 @@ const art = {
   1: () => `<div class="art">${level(41, "green")}${brand}
     <div class="number" style="left:132px;top:200px">41%</div>
     <h1 style="left:150px;bottom:130px">${text.cover}</h1>
-    ${shot("lo", [0, 0, 640, 283], 640, 1.32, "right:125px;bottom:84px")}</div>`,
+    ${shot("lo", [0, 0, 640, 322], 640, 1.25, "right:125px;bottom:62px")}</div>`,
   2: () => `<div class="art">${level(78, "amber")}${brand}
     <h1 style="left:150px;top:400px">${text.detail}</h1>
-    ${shot("hi", [0, 0, 302, 243], 302, 2.9, "right:130px;top:188px")}</div>`,
+    ${shot("hi", [0, 0, 302, 270], 302, 2.8, "right:130px;top:162px")}</div>`,
   3: () => `<div class="art dark">${brand}
     <h1 style="left:150px;top:${zh ? 330 : 255}px;max-width:1500px">${text.how}</h1>
     <div class="line"><i></i>${[150, 690, 1230].map((x) => `<b style="left:${x}px"></b>`).join("")}</div>
     <div class="steps">${text.steps.map(([a, b]) => `<div>${a}<small>${b}</small></div>`).join("")}</div></div>`,
   4: () => `<div class="art">${level(59, "green")}${brand}
     <h1 style="left:150px;top:400px">${text.set}</h1>
-    ${shot("set", [0, 0, 572, 446], 572, 1.5, "right:110px;top:205px")}</div>`,
+    ${shot("set", [0, 0, 572, 505], 572, 1.5, "right:110px;top:161px")}</div>`,
 };
 document.body.innerHTML = art[n]();
 if (n === "icon") document.body.style.cssText = "width:512px;height:512px;background:none";

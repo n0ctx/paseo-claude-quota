@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.4
 
 - A thin line on each bar marks an even pace, and the details say how far you are ahead of it or behind.
 - A warning sign in the sidebar shows that a limit on a single model is used up. The details name the model and its reset time, and say that the rest still works.

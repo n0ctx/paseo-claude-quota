@@ -77,5 +77,6 @@ export function spentScopes({ windows }: Pick<Account, "windows">): QuotaWindow[
 export function paceNote(usedPct: number, timeShare: number, t: Translate): string {
   const ahead = Math.round(usedPct - timeShare);
   if (ahead === 0) return t("pace.even");
-  return t(ahead > 0 ? "pace.over" : "pace.under", { value: Math.abs(ahead) });
+  const value = Math.abs(ahead);
+  return t(ahead > 0 ? "pace.over" : "pace.under", { points: t(value === 1 ? "pace.point" : "pace.points", { value }) });
 }
