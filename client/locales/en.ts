@@ -1,5 +1,5 @@
 export default {
-  title: "Claude Quota",
+  title: "Quota",
   limits: {
     hours: "{{value}}-hour",
     days: "{{value}}-day",
@@ -28,7 +28,7 @@ export default {
   sourceUnknown: "From {{harness}} · account unknown",
   otherHosts: "This host has no {{name}} reading of its own. These numbers come from your other connected hosts.",
   windowsHost: "This host runs Windows, so Claude's quota is not collected here.",
-  openSettings: "Claude Quota settings",
+  openSettings: "Quota settings",
   settings: {
     reading: "Latest reading",
     harnesses: "Harnesses",
@@ -63,7 +63,7 @@ export default {
     builtIn: "Paseo's built-in Claude usage",
     builtInOff: "Off for new Claude sessions. Ones already open can still let Paseo query Anthropic until you reopen them.",
     builtInActive: "On. Paseo reads your Claude Code login and queries Anthropic, and shows its own Claude card in Usage.",
-    builtInHint: "Claude Quota works either way. The switch adds or removes --setting-sources in this host's Claude command, with the value Paseo already passes.",
+    builtInHint: "Quota works either way. The switch adds or removes --setting-sources in this host's Claude command, with the value Paseo already passes.",
     builtInCustom: "The Claude command or environment on this host keeps it off, so there is nothing to switch here.",
     builtInUsageOff:
       "Idle, because Usage is off in Paseo. It would read your Claude Code login and query Anthropic if you turned Usage on.",

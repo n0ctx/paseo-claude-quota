@@ -1,4 +1,4 @@
-Claude Quota shows your Claude and ChatGPT limits in Paseo's sidebar: how much of each limit is used, when it resets, and when the numbers were collected. It reads Claude Code, Codex, and Pi with a ChatGPT login.
+Quota shows your Claude and ChatGPT limits in Paseo's sidebar: how much of each limit is used, when it resets, and when the numbers were collected. It reads Claude Code, Codex, and Pi with a ChatGPT login.
 
 ## How it works
 
@@ -22,7 +22,7 @@ When a limit is used up, the sidebar shows the time left until it resets instead
 
 Both can be on, and each has its own card in Paseo's Usage view. The built-in one is live, because it reads your Claude login and queries Anthropic whenever Usage is on. Claude Quota shows the last collected reading.
 
-To use only Claude Quota, turn off **Paseo's built-in Claude usage** in the plugin's settings. The switch adds or removes `--setting-sources` in the host's Claude command, which makes the built-in source skip your login. Sessions that were already open keep the old setting until you reopen them. If you also signed in to a Claude subscription inside Pi with `/login`, the built-in source can still use that login. Pi with an API key is not affected.
+To use only this plugin, turn off **Paseo's built-in Claude usage** in the plugin's settings. The switch adds or removes `--setting-sources` in the host's Claude command, which makes the built-in source skip your login. Sessions that were already open keep the old setting until you reopen them. If you also signed in to a Claude subscription inside Pi with `/login`, the built-in source can still use that login. Pi with an API key is not affected.
 
 ## Several hosts
 

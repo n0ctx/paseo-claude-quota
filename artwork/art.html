@@ -29,22 +29,22 @@ const q = new URLSearchParams(location.search), n = q.get("n"), lang = q.get("la
 document.documentElement.lang = lang;
 const zh = lang === "zh-CN";
 const text = zh ? {
-  cover: "Claude 额度，<br>一眼看到。",
-  detail: "两个额度，<br>各自何时重置。",
+  cover: "Claude 和 ChatGPT<br>额度，一眼看到。",
+  detail: "每个额度，<br>何时重置。",
   how: "不读登录凭证，不多发请求。",
-  steps: [["你照常使用 Claude", "在 Paseo 里开会话，和平时一样。"], ["Claude Code 报告额度", "额度变化时写进会话输出。"], ["插件把数字显示在侧栏", "数字只保存在你的主机上。"]],
-  set: "已用还是剩余，<br>由你决定。",
+  steps: [["你照常使用", "在 Claude Code、Codex 或 Pi 里开会话，和平时一样。"], ["会话里带着额度", "服务商随回复一起发来。"], ["插件把数字显示在侧栏", "数字留在你自己的设备上。"]],
+  set: "读取哪些工具，<br>由你决定。",
 } : {
-  cover: "Your Claude quota,<br>always in view.",
-  detail: "Both limits, and<br>when they reset.",
-  how: "Never reads your login token. Sends no extra requests.",
-  steps: [["You use Claude as usual", "Open sessions in Paseo as you always do."], ["Claude reports quota", "Claude Code prints new numbers in the session when they change."], ["The sidebar shows it", "The numbers are saved only on your host."]],
-  set: "Used or left.<br>One limit or both.",
+  cover: "Claude and<br>ChatGPT quota.",
+  detail: "Every limit, and<br>when it resets.",
+  how: "Never reads your login tokens. Sends no extra requests.",
+  steps: [["You work as usual", "In Claude Code, Codex or Pi, as you always do."], ["Quota comes along", "The service sends it with its replies."], ["The sidebar shows it", "The numbers stay on your own devices."]],
+  set: "You choose which<br>tools it reads.",
 };
 const mark = (size = 512) => `<svg viewBox="0 0 512 512" width="${size}" height="${size}"><defs><clipPath id="t"><rect width="512" height="512" rx="116"/></clipPath></defs>
 <g clip-path="url(#t)"><rect width="512" height="512" fill="#f3efe4"/><rect width="302" height="512" fill="#6cc08b"/></g>
 <circle cx="250" cy="250" r="118" fill="none" stroke="#16201a" stroke-width="58"/><path d="M286 286 L388 388" stroke="#16201a" stroke-width="58" stroke-linecap="round"/></svg>`;
-const brand = `<div class="brand">${mark(52)}Claude Quota</div>`;
+const brand = `<div class="brand">${mark(52)}Quota</div>`;
 // A crop of a capture: x, y, width and height in the app's own pixels, drawn at `scale`.
 const shot = (file, [x, y, w, h], full, scale, pos) =>
   `<div class="shot" style="${pos};width:${w * scale}px;height:${h * scale}px;background-image:url(captures/${file}-${lang}.png);background-size:${full * scale}px auto;background-position:${-x * scale}px ${-y * scale}px"></div>`;
@@ -64,7 +64,7 @@ const art = {
     <div class="steps">${text.steps.map(([a, b]) => `<div>${a}<small>${b}</small></div>`).join("")}</div></div>`,
   4: () => `<div class="art">${level(59, "green")}${brand}
     <h1 style="left:150px;top:400px">${text.set}</h1>
-    ${shot("set", [0, 0, 572, zh ? 610 : 632], 572, 1.42, "right:130px;top:92px")}</div>`,
+    ${shot("set", [0, 0, 572, 446], 572, 1.5, "right:110px;top:205px")}</div>`,
 };
 document.body.innerHTML = art[n]();
 if (n === "icon") document.body.style.cssText = "width:512px;height:512px;background:none";

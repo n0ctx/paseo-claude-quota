@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.0.3
 
+- The plugin is now called Quota. Its ID is still `claude-quota`, so an update keeps your settings and readings.
 - Shows ChatGPT quota as well, read from Codex and from Pi with a ChatGPT login.
 - Settings list the installed tools and let you choose which ones to read.
 - Shows whatever limits the service reports, of any length. A Claude limit that your plan no longer has, such as the 5-hour one, disappears at its reset time instead of staying.
@@ -9,7 +10,7 @@
 - With several hosts, update each one: hosts on 0.0.2 or earlier show only their own readings.
 - Works side by side with Paseo's built-in Claude usage: each has its own card, and the warnings about the built-in one are gone.
 - The built-in Claude usage can be turned on again in settings, not only off.
-- The plugin's card in Usage is now called Claude Quota.
+- The plugin's Claude card in Usage is now called Claude Quota, and there is a ChatGPT Quota card as well.
 
 ## 0.0.2
 

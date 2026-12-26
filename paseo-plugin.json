@@ -1,6 +1,6 @@
 {
   "id": "claude-quota",
-  "name": "Claude Quota",
+  "name": "Quota",
   "description": "Shows your Claude and ChatGPT limits in the sidebar, collected from normal Claude Code, Codex and Pi sessions without querying Anthropic or OpenAI.",
   "icon": "assets/icon.png",
   "media": [

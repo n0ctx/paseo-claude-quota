@@ -1,4 +1,4 @@
-Claude Quota 在 Paseo 侧栏显示你的 Claude 和 ChatGPT 额度：每个额度用了多少、什么时候重置，以及数字是什么时候采集的。支持 Claude Code、Codex，以及用 ChatGPT 登录的 Pi。
+Quota 在 Paseo 侧栏显示你的 Claude 和 ChatGPT 额度：每个额度用了多少、什么时候重置，以及数字是什么时候采集的。支持 Claude Code、Codex，以及用 ChatGPT 登录的 Pi。
 
 ## 工作方式
 
@@ -22,7 +22,7 @@ Claude Quota 在 Paseo 侧栏显示你的 Claude 和 ChatGPT 额度：每个额�
 
 两个可以同时开着，在 Paseo 的使用情况页面各有一张卡片。自带的是实时数据，因为只要使用情况功能开着，它就会读取你的 Claude 登录，并向 Anthropic 查询。Claude Quota 显示最近一次采集到的数据。
 
-如果只想用 Claude Quota，在插件设置里关掉 **Paseo 自带的 Claude 用量**。这个开关会在这台主机的 Claude 命令里加上或去掉 `--setting-sources`，加上后自带来源会跳过你的登录。已经打开的会话要重新打开才会生效。如果你还在 Pi 里用 `/login` 登录过 Claude 订阅，自带来源仍可能使用那份登录。Pi 使用 API 密钥时没有这个问题。
+如果只想用这个插件，在插件设置里关掉 **Paseo 自带的 Claude 用量**。这个开关会在这台主机的 Claude 命令里加上或去掉 `--setting-sources`，加上后自带来源会跳过你的登录。已经打开的会话要重新打开才会生效。如果你还在 Pi 里用 `/login` 登录过 Claude 订阅，自带来源仍可能使用那份登录。Pi 使用 API 密钥时没有这个问题。
 
 ## 多台主机
 
