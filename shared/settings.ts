@@ -3,6 +3,10 @@ import { z } from "zod";
 
 const LIMITS_BEFORE_2: Record<string, string> = { five_hour: "shortest", seven_day: "longest" };
 
+/** An account by `Account.id`, with its user for when only that is known. */
+const pinSchema = z.object({ id: z.string(), userKey: z.string().nullable() });
+export type Pin = z.infer<typeof pinSchema>;
+
 export const displaySettings = defineSettings({
   id: "display",
   scope: "host",
@@ -21,9 +25,9 @@ export const displaySettings = defineSettings({
         pi: z.boolean().default(true),
       })
       .prefault({}),
-    /** The account that leads each row, by `Account.id`. Null follows the account in use. */
+    /** The account that leads each row. Null follows the account in use. */
     pinned: z
-      .object({ claude: z.string().nullable().default(null), chatgpt: z.string().nullable().default(null) })
+      .object({ claude: pinSchema.nullable().default(null), chatgpt: pinSchema.nullable().default(null) })
       .prefault({}),
     /** Whether to collect from sessions outside Paseo. Each installs one file in the harness's own folder. */
     terminals: z

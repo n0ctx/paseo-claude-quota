@@ -78,8 +78,8 @@ export default {
     terminal: "{{name}} outside Paseo",
     terminalHint: {
       "claude-code":
-        "Adds a small plugin to Claude Code's skills folder. Turning this off removes it. Your settings and status line stay as they are. Needs Claude Code 2.1.287 or later, and reports no limits on single models.",
-      pi: "Adds one file to Pi's extensions folder. Turning this off removes it.",
+        "Adds a small plugin to Claude Code's skills folder. Turning this off removes it. Sessions already open keep the old state until you reopen them. Your settings and status line stay as they are. Needs Claude Code 2.1.287 or later, and reports no limits on single models.",
+      pi: "Adds one file to Pi's extensions folder. Turning this off removes it. Sessions already open keep the old state until you reopen them.",
     },
     terminalError: {
       failed: "Could not add it. Check that you can write to that folder.",

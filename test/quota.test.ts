@@ -212,12 +212,21 @@ test("a user ID joins Pi to the user's only account, and never to another user's
 test("a pinned account stays first, also once its account is known", () => {
   const old = codex({ windows: [week(40, -300)] });
   const recent = codex({ key: "Y", windows: [week(5, -1, 3000)] });
-  const ids = (chatgpt: string | null, ...readings: Reading[]) => accounts(host(...readings), undefined, { chatgpt }).map(({ id }) => id);
+  const ids = (id: string | null, ...readings: Reading[]) => accounts(host(...readings), undefined, { chatgpt: id === null ? null : { id, userKey: "u" } }).map(({ id }) => id);
   assert.deepEqual(ids(null, old, recent), ["chatgpt:Y", "chatgpt:X"]);
   assert.deepEqual(ids("chatgpt:X", old, recent), ["chatgpt:X", "chatgpt:Y"]);
   assert.deepEqual(ids("chatgpt:gone", old, recent), ["chatgpt:Y", "chatgpt:X"], "an account that is gone leaves the choice open");
   assert.deepEqual(ids("chatgpt:user:u", { ...old, userKey: "u" }, recent), ["chatgpt:X", "chatgpt:Y"]);
-  assert.equal(viewQuota(host(old, recent), [], NOW, { chatgpt: "chatgpt:X" })[0]?.current?.key, "X", "the sidebar follows");
+  assert.equal(viewQuota(host(old, recent), [], NOW, { chatgpt: { id: "chatgpt:X", userKey: null } })[0]?.current?.key, "X", "the sidebar follows");
+  // Codex's files are too old to count, so only the user is known again.
+  assert.deepEqual(ids("chatgpt:X", recent, pi({ userKey: "u", windows: [week(40, -300)] })), ["chatgpt:user:u", "chatgpt:Y"]);
+  assert.deepEqual(ids("chatgpt:X", recent, { ...old, key: "Z", userKey: "u" }), ["chatgpt:Y", "chatgpt:Z"], "another workspace is not the pinned one");
+  const [x, z] = [{ ...old, userKey: "u" }, codex({ key: "Z", userKey: "u", windows: [week(1, -9, 2000)] })];
+  assert.deepEqual(ids("chatgpt:user:u", x, z, recent), ["chatgpt:Y", "chatgpt:Z", "chatgpt:X"], "two workspaces leave the choice open");
+  // An account of this host's own, whose limit reset, put before one from elsewhere.
+  const expired = host(codex({ windows: [week(30, -4 * DAY, -60)] }));
+  const [section] = viewQuota(expired, [host(recent)], NOW, { chatgpt: { id: "chatgpt:X", userKey: null } });
+  assert.deepEqual([section?.accounts.map(({ key }) => key), section?.borrowed], [["X", "Y"], false]);
 });
 
 test("each limit says which harness and host it came from", () => {
@@ -229,6 +238,9 @@ test("each limit says which harness and host it came from", () => {
     account!.sources.map((source) => sourceParts(source, account!, (id, mine) => ({ label: `${id}`, online: mine || !offline }), t).join(" · "));
   assert.deepEqual(names(true), ["wk · Pi · there · offline · matched by reset time", "Codex Mini · Codex · here"]);
   assert.deepEqual(account!.sources.map(({ observedAt }) => observedAt), [at(-1), at(-50)]);
+  const mixed = { ...host(codex({ windows: [{ ...five(1, 0), id: "codex:300" }, week(40, -3 * DAY)] })), hostId: "here" };
+  const pair = accounts(mixed, [mixed, { ...host(pi({ windows: [{ ...mini, observedAt: at(-1) }, week(39, -4 * DAY)] })), hostId: "there" }]);
+  assert.equal(pair[0]!.sources.find(({ own }) => own)?.observedAt, at(-3 * DAY), "its newest limit must not vouch for an old one");
   const [alone] = accounts(host(claude({ windows: [five(1, -1)] })));
   assert.deepEqual(sourceParts(alone!.sources[0]!, alone!, () => null, t), [], "nothing to say with one source on one host");
 });

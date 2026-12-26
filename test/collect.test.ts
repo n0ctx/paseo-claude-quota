@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -9,7 +9,6 @@ import { homeDir } from "../server/home.ts";
 import { collectorLaunch, piCollector } from "../server/launch.ts";
 import { codexHomes } from "../server/snapshot.ts";
 import { applyTerminal, type TerminalHarness } from "../server/terminals.ts";
-import type { Harness } from "../shared/quota.ts";
 
 const temp = () => mkdtempSync(path.join(tmpdir(), "collect-"));
 const ALL = { "claude-code": true, codex: true, pi: true };
@@ -17,14 +16,15 @@ const ALL = { "claude-code": true, codex: true, pi: true };
 /** A host whose replies bring numbers or not, as the test says. */
 function host() {
   let newest = 0;
+  const names = { claude: "claude-code", codex: "codex", pi: "pi" } as const;
   const health = new CollectorHealth(async () => newest, 0);
   return {
     health,
-    reply: async (provider: string, brings: boolean, agentId = "a") => {
+    reply: async (provider: keyof typeof names, brings: boolean, agentId = "a") => {
       health.turnStarted(agentId, 1000);
       newest = brings ? 2000 : 0;
-      await health.turnFinished({ agentId, provider });
-      return health.of(({ claude: "claude-code", codex: "codex", pi: "pi" } as Record<string, Harness>)[provider]!);
+      await health.turnFinished(names[provider], agentId);
+      return health.of(names[provider]);
     },
   };
 }
@@ -34,7 +34,7 @@ test("collecting is judged by what replies bring", async () => {
   let changes = 0;
   health.onChange(() => changes++);
   assert.equal(health.of("claude-code"), "waiting");
-  health.opened("a", true);
+  health.opened("claude-code", "a", true);
   assert.equal(await reply("claude", true), "working");
   assert.equal(await reply("claude", false), "working", "one reply can be a local command");
   assert.equal(await reply("claude", false), "silent");
@@ -45,13 +45,34 @@ test("collecting is judged by what replies bring", async () => {
 test("a session from before collecting started is to be reopened, unless it brings numbers", async () => {
   const { health, reply } = host();
   assert.equal(await reply("claude", true), "working", "it can still have its collector from before a restart");
+  assert.equal(await reply("claude", false), "working", "one reply can be a local command");
   assert.equal(await reply("claude", false), "reopen");
-  health.opened("a", true);
+  health.opened("claude-code", "a", true);
   assert.equal(await reply("claude", true), "working");
   assert.equal(await reply("codex", false), "waiting", "Codex needs no collector in its sessions");
   assert.equal(await reply("codex", false), "silent");
   health.set("pi", "unsupported");
   assert.equal(await reply("pi", false), "unsupported");
+});
+
+test("a complaint ends with its session, and a failure is not covered up", async () => {
+  const { health, reply } = host();
+  const state = () => health.of("claude-code");
+  health.opened("claude-code", "a", false);
+  assert.equal(await reply("claude", false), "reopen", "known to have no collector");
+  health.closed("b");
+  assert.equal(state(), "reopen");
+  health.closed("a");
+  assert.equal(state(), "waiting");
+  health.set("claude-code", "failed");
+  health.opened("claude-code", "a", false);
+  assert.equal(await reply("claude", false), "failed");
+  health.opened("claude-code", "c", true);
+  assert.equal(state(), "waiting", "preparing one works again");
+  health.opened("claude-code", "a", false);
+  await reply("claude", false);
+  health.off("claude-code");
+  assert.equal(state(), "waiting");
 });
 
 const FILES = {
@@ -88,6 +109,24 @@ for (const harness of ["claude-code", "pi"] as const) {
       assert.equal(readFileSync(file, "utf8"), "mine");
     }
   });
+
+  if (harness === "claude-code") {
+    test("a folder of the user's own is not mixed with the mod, and a cut-off install is finished", () => {
+      const [home, data] = [temp(), temp()];
+      const apply = (on: boolean) => applyTerminal(harness, on, { HOME: home }, data, () => "");
+      const hooks = path.join(folder(home, harness), "hooks/hooks.json");
+      mkdirSync(path.dirname(hooks), { recursive: true });
+      writeFileSync(hooks, "mine");
+      assert.deepEqual([apply(true), apply(false)], ["foreign", undefined]);
+      assert.equal(readFileSync(hooks, "utf8"), "mine");
+      rmSync(hooks);
+      apply(true);
+      rmSync(path.join(folder(home, harness), "register.js"));
+      assert.equal(apply(true), "on");
+      apply(false);
+      assert.equal(listed(folder(home, harness)), null);
+    });
+  }
 
   test(`a ${harness} folder that cannot be written is reported`, () => {
     const home = temp();

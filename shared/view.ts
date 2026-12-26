@@ -10,6 +10,7 @@ import {
   type Reading,
   type Subscription,
 } from "./quota.ts";
+import type { Pin } from "./settings.ts";
 
 export interface HostReadings {
   readings: Reading[];
@@ -19,8 +20,8 @@ export interface HostReadings {
   hostId?: string | undefined;
 }
 
-/** The accounts the user put first, by `Account.id`. */
-export type Pinned = Partial<Record<Subscription, string | null>>;
+/** The accounts the user put first. */
+export type Pinned = Partial<Record<Subscription, Pin | null>>;
 
 export interface Section {
   subscription: Subscription;
@@ -30,6 +31,8 @@ export interface Section {
   borrowed: boolean;
   /** The first account is the one the sidebar row speaks for. */
   current: Account | null;
+  /** The `Account.id` the user put first, if it is here. */
+  pinned: string | null;
 }
 
 interface Group {
@@ -45,18 +48,40 @@ export function viewQuota(own: HostReadings, all: readonly HostReadings[], now: 
   return SUBSCRIPTIONS.flatMap((subscription) => {
     const groups = groupAccounts(subscription, own, hosts, now);
     const section = subscription === "claude" ? signedInSection(groups) : newestSection(groups);
-    const first = groups.map(({ account }) => account).find((account) => isPinned(account, pinned[subscription]) && hasData(account));
-    if (first) section.accounts = [first, ...section.accounts.filter((account) => account !== first)];
-    if (section.accounts.length === 0) return [];
-    return [{ subscription, ...section, current: first ?? section.current }];
+    const first = pinnedGroup(groups, pinned[subscription]);
+    const accounts = first ? [first.account, ...section.accounts.filter((account) => account !== first.account)] : section.accounts;
+    if (accounts.length === 0) return [];
+    return [
+      {
+        subscription,
+        accounts,
+        borrowed: section.borrowed && !first?.own,
+        current: first?.account ?? section.current,
+        pinned: first?.account.id ?? null,
+      },
+    ];
   });
 }
 
 const userId = (subscription: Subscription, userKey: string) => `${subscription}:user:${userKey}`;
-/** The ID of an account known by its user only changes once its account is known. */
-export const isPinned = ({ id, subscription, userKey }: Account, pin: string | null | undefined): boolean =>
-  Boolean(pin) && (id === pin || (userKey !== null && userId(subscription, userKey) === pin));
-/** Whether the account will still have this ID later. */
+
+/**
+ * An account can be known by its user alone at first, or again once Codex's files are too old to
+ * count. The pin then follows the user, unless that leaves a choice between accounts.
+ */
+function pinnedGroup(groups: Group[], pin: Pin | null | undefined): Group | undefined {
+  if (!pin) return;
+  const known = groups.filter(({ account }) => hasData(account));
+  const exact = known.find(({ account }) => account.id === pin.id);
+  if (exact || !pin.userKey) return exact;
+  const sameUser = known.filter(({ account }) => account.userKey === pin.userKey);
+  const [only, ...others] = sameUser;
+  const byUser = ({ id, subscription }: Pick<Account, "id" | "subscription">) => id === userId(subscription, pin.userKey!);
+  if (!only || others.length > 0) return;
+  return byUser(only.account) || byUser({ ...only.account, id: pin.id }) ? only : undefined;
+}
+
+/** Whether the account can be found again later. */
 export const canPin = ({ key, userKey }: Account): boolean => Boolean(key ?? userKey);
 const hasData = ({ windows, limitReached }: Account) => windows.length > 0 || limitReached !== null;
 
@@ -115,7 +140,7 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
 }
 
 const newestFirst = (a: Group, b: Group) => lastSeen(b.account) - lastSeen(a.account);
-type Found = Omit<Section, "subscription">;
+type Found = Omit<Section, "subscription" | "pinned">;
 
 /** For a harness that says who is signed in: that account, then others with an open window. */
 function signedInSection(groups: Group[]): Found {

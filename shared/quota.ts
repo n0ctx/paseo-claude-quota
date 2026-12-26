@@ -61,6 +61,7 @@ export interface Source {
   hostId: string | null;
   own: boolean;
   inferred: boolean;
+  /** The oldest of its open limits, as for the whole account. */
   observedAt: string;
   windows: QuotaWindow[];
 }
@@ -201,10 +202,11 @@ function sourcesOf(placed: { window: QuotaWindow; reading: HostedReading }[]): S
     const id = [harness, hostId, own, inferred].join();
     const source = sources.get(id) ?? { harness, hostId, own, inferred, observedAt: window.observedAt, windows: [] };
     source.windows.push(window);
-    if (time(window.observedAt) > time(source.observedAt)) source.observedAt = window.observedAt;
     sources.set(id, source);
   }
-  return [...sources.values()].sort((a, b) => time(b.observedAt) - time(a.observedAt));
+  return [...sources.values()]
+    .map((source) => ({ ...source, observedAt: collectedAt(source.windows) ?? source.observedAt }))
+    .sort((a, b) => time(b.observedAt) - time(a.observedAt));
 }
 
 /**

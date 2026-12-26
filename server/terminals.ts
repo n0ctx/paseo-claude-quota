@@ -52,18 +52,18 @@ export function applyTerminal(harness: TerminalHarness, on: boolean, env: Env, d
   const directory = claude
     ? path.join(env.CLAUDE_CONFIG_DIR?.trim() || path.join(homeDir(env), ".claude"), "skills", "paseo-quota")
     : path.join(env.PI_CODING_AGENT_DIR?.trim() || path.join(homeDir(env), ".pi", "agent"), "extensions");
-  const marked = path.join(directory, claude ? "register.js" : "paseo-quota.js");
   try {
-    const owner = ownerOf(marked, claude ? directory : null);
+    const files = claude ? claudeMod(dataDir) : [["paseo-quota.js", on ? piExtension(piCollector()) : ""] as [string, string]];
+    const owner = ownerOf(directory, files);
     if (owner === "other") return on ? "foreign" : undefined;
     if (on) {
       allowSaving(dataDir);
-      writeAll(directory, claude ? claudeMod(dataDir) : [["paseo-quota.js", piExtension(piCollector())]]);
+      writeAll(directory, files);
       return "on";
     }
     if (owner === "nobody") return;
-    if (!claude) return void rmSync(marked);
-    for (const [name] of claudeMod(dataDir)) rmSync(path.join(directory, name), { force: true });
+    for (const [name] of files) rmSync(path.join(directory, name), { force: true });
+    if (!claude) return;
     // Fails on a folder that holds anything else, which is then not this plugin's to remove.
     for (const name of ["hooks", ".claude-plugin", ""]) rmdirSync(path.join(directory, name));
     return;
@@ -73,10 +73,13 @@ export function applyTerminal(harness: TerminalHarness, on: boolean, env: Env, d
   }
 }
 
-function ownerOf(marked: string, directory: string | null): "us" | "other" | "nobody" {
-  const text = read(marked);
-  if (text !== null) return text.startsWith(MARK) ? "us" : "other";
-  return directory && read(path.join(directory, ".claude-plugin", "plugin.json")) !== null ? "other" : "nobody";
+/** Without the marked file, what is there counts as ours only if it is what a cut-off install leaves. */
+function ownerOf(directory: string, files: [string, string][]): "us" | "other" | "nobody" {
+  const present = files.map(([name, text]) => ({ text, saved: read(path.join(directory, name)) })).filter(({ saved }) => saved !== null);
+  if (present.length === 0) return "nobody";
+  const last = files.at(-1)!;
+  if (read(path.join(directory, last[0]))?.startsWith(MARK)) return "us";
+  return present.every(({ text, saved }) => saved === text) ? "us" : "other";
 }
 
 function read(file: string): string | null {

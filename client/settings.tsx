@@ -75,7 +75,7 @@ function Readings({ quota, display, hostId, theme }: { quota: Quota; display: Di
                 now={now}
                 display={display}
                 theme={theme}
-                action={<PinButton account={account} among={section.accounts} theme={theme} />}
+                action={<PinButton account={account} section={section} theme={theme} />}
               />
             </View>
           ))}
@@ -114,7 +114,7 @@ function HarnessSection({ quota }: { quota: Quota | null }) {
     if (state === "unsupported") return t("settings.harnessWindows");
     const at = seenAt(harness);
     const reading = at ? formatCollected(at, quota?.now ?? 0, language) : t("settings.harnessWaiting");
-    if (state === "reopen" || state === "silent" || state === "failed") return `${reading}. ${t(`health.${state}.${harness}`)}`;
+    if (state === "reopen" || state === "silent" || state === "failed") return t("settings.harnessOn", { reading, about: t(`health.${state}.${harness}`) });
     return t("settings.harnessOn", { reading, about: t(`settings.about.${harness}`) });
   };
   return (

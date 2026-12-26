@@ -141,8 +141,8 @@ async function readAccount($) {
   try {
     const directory =
       (await $.env.get("CLAUDE_CONFIG_DIR"))?.trim() ||
-      // Claude Code goes by USERPROFILE on Windows, whatever HOME says.
-      (await $.env.get("USERPROFILE")) ||
+      // Claude Code goes by USERPROFILE on Windows, whatever HOME says. WSL can have both.
+      ((await $.env.get("OS")) === "Windows_NT" && (await $.env.get("USERPROFILE"))) ||
       (await $.env.get("HOME"));
     if (!directory) return null;
     const { oauthAccount: account } = JSON.parse(await $.fs.read(`${directory}/.claude.json`));

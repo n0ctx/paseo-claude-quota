@@ -20,7 +20,7 @@ The limits shown are the ones the service reports. A plan with only a weekly lim
 
 ### Sessions outside Paseo
 
-Codex sessions in a terminal always count. For Claude Code and Pi, turn on **Terminal sessions** in the plugin's settings. Each switch adds files to one folder, and turning it off removes them again. Your settings, status line and shell stay as they are.
+Codex sessions in a terminal always count. For Claude Code and Pi, turn on **Terminal sessions** in the plugin's settings. Each switch adds files to one folder, and turning it off removes them again. Sessions that were already open keep the old state until you reopen them. Your settings, status line and shell stay as they are.
 
 - **Claude Code:** a small plugin in `~/.claude/skills/paseo-quota`. It needs Claude Code 2.1.287 or later and gets only the 5-hour and weekly limits. Limits on single models still come only from sessions in Paseo.
 - **Pi:** one file, `~/.pi/agent/extensions/paseo-quota.js`.

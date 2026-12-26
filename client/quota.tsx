@@ -77,7 +77,7 @@ function createPopover(subscription: Subscription, openSettings: () => void): Co
               theme={theme}
               action={
                 <>
-                  <PinButton account={account} among={section.accounts} theme={theme} />
+                  <PinButton account={account} section={section} theme={theme} />
                   {index === 0 ? settingsButton : null}
                 </>
               }

@@ -265,13 +265,12 @@ export function AccountSection({
       {account.formatChanged ? <Notice theme={theme} text={t(`formatChanged.${subscription}`)} /> : null}
       {account.sources.length > 0 ? (
         <View style={{ gap: 4 }}>
-          {account.sources.map((source) => {
-            // The oldest limit on the whole plan decides, so the time never overstates freshness.
-            const at = account.sources.length === 1 ? (collectedAt ?? source.observedAt) : source.observedAt;
+          {account.sources.map((source, index) => {
+            const at = source.observedAt;
             const old = isStale(at, now, STALE_AFTER_MS[display.staleAfter]);
             const text = [formatCollected(at, now, language), ...sourceParts(source, account, hostOf, t)].join(" · ");
             return (
-              <Text key={text} style={{ color: old ? statusWarning : foregroundMuted, fontSize: sm }}>
+              <Text key={index} style={{ color: old ? statusWarning : foregroundMuted, fontSize: sm }}>
                 {text}
               </Text>
             );

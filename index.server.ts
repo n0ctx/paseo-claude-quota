@@ -2,7 +2,7 @@ import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { providerCommands, readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
-import { CollectorHealth } from "./server/health.ts";
+import { CollectorHealth, harnessOf } from "./server/health.ts";
 import { homeDir } from "./server/home.ts";
 import { collectorLaunch, piCollector } from "./server/launch.ts";
 import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
@@ -10,7 +10,7 @@ import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readH
 import { applyTerminal, type TerminalHarness, type TerminalState } from "./server/terminals.ts";
 import { chatgptSessionAccount, inputSchema, listAccounts, report, toUsageAccount } from "./server/usage.ts";
 import { watchSnapshot } from "./server/watch.ts";
-import type { Harness, Subscription } from "./shared/quota.ts";
+import { HARNESSES, type Harness, type Subscription } from "./shared/quota.ts";
 import { displaySettings, fallbackDisplay, STALE_AFTER_MS, type Display } from "./shared/settings.ts";
 import { deleteReadings, quotaWatch, recheck } from "./shared/snapshot.ts";
 import type { HostReadings } from "./shared/view.ts";
@@ -64,7 +64,11 @@ export default function contribute(server: PluginServerContext) {
           if (state) terminals[harness] = state;
           else delete terminals[harness];
         }
-        if (process.platform === "win32") health.set("pi", terminals.pi === "on" ? "waiting" : "unsupported");
+        for (const harness of HARNESSES) if (!saved.harnesses[harness]) health.off(harness);
+        if (process.platform === "win32") {
+          if (terminals.pi !== "on") health.set("pi", "unsupported");
+          else if (health.of("pi") === "unsupported") health.set("pi", "waiting");
+        }
         for (const listener of rechecks) listener();
       })
       .catch((error) => console.error("Could not apply the choice of harnesses", error));
@@ -83,18 +87,21 @@ export default function contribute(server: PluginServerContext) {
     const loads = process.platform === "win32" && request.provider === "claude" && installed === "on" && sameFolder;
     const failed = (harness: Harness) => health.set(harness, "failed");
     const change = loads ? undefined : collectorLaunch(request, dataDir, (await readDisplay()).harnesses, failed);
-    if (request.purpose === "interactive") health.opened(request.agentId, change !== undefined || installed === "on");
+    const harness = harnessOf(request.provider);
+    if (harness && request.purpose === "interactive") health.opened(harness, request.agentId, change !== undefined || installed === "on");
     return change && { ...request, ...change };
   });
   server.addHook("agent.close.after", async ({ agent }) => health.closed(agent.id));
   server.addHook("agent.turn.before", async ({ agent }) => health.turnStarted(agent.id));
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
-    if (outcome.kind !== "completed") return;
+    const harness = harnessOf(agent.provider);
+    if (!harness || outcome.kind !== "completed") return;
     try {
+      if (!(await readDisplay()).harnesses[harness]) return;
       // Pi can run on any provider. Only the ones it reaches with a ChatGPT login report quota.
       const model = agent.provider === "pi" ? (await paseo.agents.ref(agent.id).refresh())?.agent.model : null;
       if (agent.provider === "pi" && !/^openai(?:-codex)?\//.test(model ?? "")) return;
-      await health.turnFinished({ agentId: agent.id, provider: agent.provider });
+      await health.turnFinished(harness, agent.id);
     } catch (error) {
       console.error("Could not check whether quota was collected", (error as Error).name);
     }

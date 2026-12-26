@@ -172,13 +172,14 @@ test("saves nothing when it should not", async () => {
   assert.equal(unsigned.saved(), null);
 });
 
-test("follows CLAUDE_CONFIG_DIR, and USERPROFILE over HOME", async () => {
-  for (const name of ["CLAUDE_CONFIG_DIR", "USERPROFILE"]) {
+test("follows CLAUDE_CONFIG_DIR, and on Windows alone USERPROFILE over HOME", async () => {
+  for (const [name, OS] of [["CLAUDE_CONFIG_DIR", ""], ["USERPROFILE", "Windows_NT"], ["USERPROFILE", ""]] as const) {
     const other = await session();
     other.signIn("b");
-    const s = await session({ env: { [name]: path.join(other.root, "home") } });
+    const s = await session({ env: { [name]: path.join(other.root, "home"), OS } });
     await s.measure(limits(41));
-    assert.deepEqual([s.used("a"), s.used("b")], [null, [41, 17]], name);
+    const theirs = name !== "USERPROFILE" || OS !== "";
+    assert.deepEqual([s.used("a"), s.used("b")], theirs ? [null, [41, 17]] : [[41, 17], null], name);
   }
 });
 

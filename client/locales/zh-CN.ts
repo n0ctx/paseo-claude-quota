@@ -78,8 +78,8 @@ export default {
     terminal: "Paseo 之外的 {{name}}",
     terminalHint: {
       "claude-code":
-        "在 Claude Code 的 skills 文件夹里加一个小插件，关闭时会移除。你的设置和状态栏保持不变。需要 Claude Code 2.1.287 或更高版本，而且不包含单个模型的额度。",
-      pi: "在 Pi 的 extensions 文件夹里加一个文件，关闭时会移除。",
+        "在 Claude Code 的 skills 文件夹里加一个小插件，关闭时会移除。已经打开的会话要重新打开才会生效。你的设置和状态栏保持不变。需要 Claude Code 2.1.287 或更高版本，而且不包含单个模型的额度。",
+      pi: "在 Pi 的 extensions 文件夹里加一个文件，关闭时会移除。已经打开的会话要重新打开才会生效。",
     },
     terminalError: {
       failed: "无法添加。请检查能否写入那个文件夹。",
