@@ -58,7 +58,10 @@ export function formatReset(resetsAt: string | null, now: number, language: Lang
   const time = new Date(at);
   const clock = time.toLocaleTimeString(language.locale, { hour: "numeric", minute: "2-digit" });
   const sameDay = time.toDateString() === new Date(now).toDateString();
-  const day = sameDay ? "" : `${time.toLocaleDateString(language.locale, { weekday: "short" })} `;
+  // A weekday alone is ambiguous once it is about a week away.
+  const far = at - now > 6 * 86_400_000;
+  const date = time.toLocaleDateString(language.locale, far ? { month: "short", day: "numeric" } : { weekday: "short" });
+  const day = sameDay ? "" : `${date} `;
   return language.t("resetsIn", { duration: formatDuration(at - now, language), time: day + clock });
 }
 

@@ -25,7 +25,7 @@ export default {
   },
   limitReached: "A limit was reached {{time}}. The reply gave no percentage.",
   source: "From {{harness}}",
-  sourceUnknown: "From {{harness}}, which does not say which account it uses",
+  sourceUnknown: "From {{harness}} · account unknown",
   otherHosts: "This host has no {{name}} reading of its own. These numbers come from your other connected hosts.",
   windowsHost: "This host runs Windows, so Claude's quota is not collected here.",
   openSettings: "Claude Quota settings",

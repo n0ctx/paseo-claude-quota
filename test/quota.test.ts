@@ -170,5 +170,5 @@ test("names limits of any length, and keeps the sidebar to two", () => {
   assert.equal(longName({ ...windows[0]!, durationSeconds: null, scope: null }, t), "five_hour");
   const [known] = only(host(codex({ windows: [week(1, -1)] })))!.accounts;
   assert.equal(sourceNote(known!, t), "From Codex");
-  assert.match(sourceNote({ ...known!, key: null, harnesses: ["pi"] }, t)!, /does not say/);
+  assert.match(sourceNote({ ...known!, key: null, harnesses: ["pi"] }, t)!, /account unknown/);
 });

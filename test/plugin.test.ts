@@ -274,6 +274,8 @@ test("formats values for the sidebar", () => {
   assert.deepEqual([null, 0, 40.6].map((pct) => formatPct(pct)), ["—", "0%", "41%"]);
   assert.deepEqual([69, 70, 90, 91].map(toneFor), ["ok", "warning", "warning", "danger"]);
   assert.match(formatReset(at(118), NOW, english), /^Resets in 1h 58m · /);
+  assert.match(formatReset(at(3 * 1440), NOW, english), / · Mon /);
+  assert.match(formatReset(at(6.9 * 1440), NOW, english), / · (Dec 31|Jan 1) /);
   assert.match(formatReset(null, NOW, english), /^Reset\./);
   assert.equal(formatCollected(at(-0.5), NOW, english), "Collected just now");
   assert.equal(formatCollected(at(-18), NOW, english), "Collected 18m ago");

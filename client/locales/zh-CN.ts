@@ -25,7 +25,7 @@ export default {
   },
   limitReached: "{{time}} 触达了限额。那次回复没有给出百分比。",
   source: "来自 {{harness}}",
-  sourceUnknown: "来自 {{harness}}，它不说明用的是哪个账号",
+  sourceUnknown: "来自 {{harness}} · 账号未知",
   otherHosts: "这台主机没有自己的 {{name}} 数据。这些数字来自其他已连接的主机。",
   windowsHost: "这台主机运行 Windows，暂不支持采集 Claude 额度。",
   openSettings: "Claude Quota 设置",

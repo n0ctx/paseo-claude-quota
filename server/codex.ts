@@ -1,4 +1,3 @@
-import { watch, type FSWatcher } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
@@ -14,10 +13,9 @@ const TAIL_BYTES = 256 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 /** Longer lines hold images or pasted files, never quota. */
 const MAX_LINE_BYTES = 1024 * 1024;
-const SETTLE_MS = 400;
-/** Catches what the watcher missed. */
-const RESCAN_MS = 5 * 60_000;
-const RESCAN_UNWATCHED_MS = 30_000;
+/** How often known files are checked for more, and how often new files are looked for. */
+const CHECK_MS = 3_000;
+const FIND_MS = 15_000;
 
 const metaSchema = z.object({
   id: z.string(),
@@ -34,6 +32,11 @@ const limitsSchema = z.object({
   primary: z.unknown(),
   secondary: z.unknown(),
 });
+
+interface SessionFile {
+  file: string;
+  home: string;
+}
 
 interface Session {
   home: string;
@@ -74,19 +77,20 @@ export class CodexQuota {
   private readonly listeners = new Set<() => void>();
   private queue: Promise<void> = Promise.resolve();
   private ignoreBefore = 0;
+  private recent: readonly SessionFile[] = [];
 
   /** Reads the sessions of the last week, or what was added to them since. */
   async scan(homes: readonly string[], now = Date.now()): Promise<void> {
     await this.enqueue(async () => {
       const found = (await Promise.all(homes.map((home) => recentFiles(home, now)))).flat();
-      const newest = found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_FILES);
-      await this.read(newest);
+      this.recent = found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_FILES);
+      await this.read(this.recent);
     });
   }
 
-  /** Reads what was added to files that are known to have changed. */
-  async update(files: readonly { file: string; home: string }[]): Promise<void> {
-    await this.enqueue(() => this.read(files));
+  /** Reads what was added to the files the last scan found. */
+  async update(): Promise<void> {
+    await this.enqueue(() => this.read(this.recent));
   }
 
   /** Forgets everything up to `at`, and does not read it again. */
@@ -137,7 +141,7 @@ export class CodexQuota {
     for (const listener of this.listeners) listener();
   }
 
-  private async read(files: readonly { file: string; home: string }[]): Promise<void> {
+  private async read(files: readonly SessionFile[]): Promise<void> {
     const observations: Observation[] = [];
     for (const { file, home } of files) {
       try {
@@ -351,45 +355,27 @@ async function readLines(file: string, from: number, to: number, onLine: (line: 
   }
 }
 
-/** Keeps `quota` current while Codex writes. Returns the cleanup. */
+/**
+ * Keeps `quota` current while Codex writes. Returns the cleanup. File sizes are checked on a timer
+ * because Codex keeps a session file open, and macOS reports a change only when a file is closed.
+ */
 export function watchCodex(quota: CodexQuota, homes: readonly string[]): () => void {
-  const changed = new Map<string, string>();
-  let settle: NodeJS.Timeout | undefined;
-  let unwatched = false;
-  const report = (error: unknown) => console.error("Could not read Codex sessions", error);
-  const flush = () => {
-    settle = undefined;
-    const files = [...changed].map(([file, home]) => ({ file, home }));
-    changed.clear();
-    quota.update(files).catch(report);
-  };
-  const watchers = homes.flatMap((home): FSWatcher[] => {
-    const directory = sessionsDir(home);
+  let foundAt = -Infinity;
+  let busy = false;
+  const check = async () => {
+    if (busy) return;
+    busy = true;
     try {
-      const watcher = watch(directory, { recursive: true }, (_event, name) => {
-        if (!name || !isSession(name)) return;
-        changed.set(path.join(directory, name), home);
-        // Not restarted by later changes, or a long reply would hold back the reading.
-        settle ??= setTimeout(flush, SETTLE_MS);
-      });
-      watcher.on("error", () => (unwatched = true));
-      return [watcher];
-    } catch {
-      // Codex has not run here yet.
-      unwatched = true;
-      return [];
+      const find = performance.now() - foundAt >= FIND_MS;
+      if (find) foundAt = performance.now();
+      await (find ? quota.scan(homes) : quota.update());
+    } catch (error) {
+      console.error("Could not read Codex sessions", (error as Error).name);
+    } finally {
+      busy = false;
     }
-  });
-  let lastScan = Date.now();
-  quota.scan(homes).catch(report);
-  const rescan = setInterval(() => {
-    if (Date.now() - lastScan < (unwatched ? RESCAN_UNWATCHED_MS : RESCAN_MS)) return;
-    lastScan = Date.now();
-    quota.scan(homes).catch(report);
-  }, RESCAN_UNWATCHED_MS);
-  return () => {
-    clearTimeout(settle);
-    clearInterval(rescan);
-    for (const watcher of watchers) watcher.close();
   };
+  void check();
+  const timer = setInterval(check, CHECK_MS);
+  return () => clearInterval(timer);
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, mkdirSync, mkdtempSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -148,14 +148,21 @@ test("deleted readings do not come back from the files", async () => {
   assert.equal((await read(s.home, restarted)).length, 1);
 });
 
-test("follows a session while Codex writes, and survives a missing folder", async () => {
+test("follows a session file that Codex keeps open, and survives a missing folder", async () => {
   const s = setup();
-  const quota = new CodexQuota();
-  const stop = watchCodex(quota, [s.home, path.join(s.home, "missing")]);
-  await new Promise((resolve) => setTimeout(resolve, 300));
   s.write("a", meta(0), count(1, slot(10)));
-  await new Promise<void>((resolve) => quota.onChange(resolve));
-  assert.equal(quota.readings()[0]?.windows[0]?.usedPct, 10);
+  const quota = new CodexQuota();
+  const changed = () => new Promise<void>((resolve) => void quota.onChange(resolve));
+  const first = changed();
+  const stop = watchCodex(quota, [s.home, path.join(s.home, "missing")]);
+  await first;
+  // macOS sends no file event until the file is closed.
+  const open = openSync(s.file("a"), "a");
+  const second = changed();
+  writeSync(open, count(2, slot(11)));
+  await second;
+  assert.equal(quota.readings()[0]?.windows[0]?.usedPct, 11);
+  closeSync(open);
   stop();
 });
 
