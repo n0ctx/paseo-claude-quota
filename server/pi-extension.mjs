@@ -43,8 +43,7 @@ export default function observeQuota(pi) {
 
 const iso = (seconds) => new Date(seconds * 1000).toISOString();
 
-function toWindows(limit, slots) {
-  const observedAt = new Date().toISOString();
+function toWindows(limit, slots, observedAt = new Date().toISOString()) {
   const windows = {};
   for (const slot of slots) {
     const { used_percent: used, window_minutes: minutes, reset_at: reset } = slot ?? {};
@@ -58,11 +57,16 @@ function toWindows(limit, slots) {
 function fromEvent({ plan_type: plan, metered_limit_name, limit_name, rate_limits: limits }) {
   const limit = String(metered_limit_name ?? limit_name ?? "codex").toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 60);
   const slots = [limits?.primary, limits?.secondary];
-  const windows = toWindows(limit, slots);
+  const now = new Date().toISOString();
+  const windows = toWindows(limit, slots, now);
+  // A plan's own limits come together, so one that is missing is gone. The time is the one in the
+  // windows: a later one would say that these are gone too.
+  const count = Object.keys(windows).length;
+  const completeAt = limit === "codex" && count > 0 && count === slots.filter(Boolean).length ? now : null;
   const reached = limits?.limit_reached === true;
   // An account can have no limits at all. Only a limit in another shape means the format changed.
-  const unreadable = slots.some(Boolean) && Object.keys(windows).length === 0;
-  return { plan, windows, unreadable, limitReached: reached ? { at: new Date().toISOString(), resetsAt: null } : null };
+  const unreadable = slots.some(Boolean) && count === 0;
+  return { plan, windows, completeAt, unreadable, limitReached: reached ? { at: now, resetsAt: null } : null };
 }
 
 function fromHeaders(headers) {
@@ -84,7 +88,7 @@ function fromError(data) {
   return { plan: error.plan_type, windows: {}, unreadable: false, limitReached: { at: new Date().toISOString(), resetsAt } };
 }
 
-async function store(dataDir, { plan, windows, unreadable, limitReached }) {
+async function store(dataDir, { plan, windows, completeAt, unreadable, limitReached }) {
   if (existsSync(join(dataDir, "off-pi"))) return;
   const directory = join(dataDir, "accounts");
   const file = join(directory, "chatgpt.pi.unknown.json");
@@ -101,6 +105,7 @@ async function store(dataDir, { plan, windows, unreadable, limitReached }) {
     label: "",
     plan: plan ?? known?.plan ?? null,
     windows: { ...known?.windows, ...windows },
+    completeAt: completeAt ?? known?.completeAt ?? null,
     limitReached: limitReached ?? known?.limitReached ?? null,
     unrecognizedAt: unreadable ? new Date().toISOString() : null,
   };

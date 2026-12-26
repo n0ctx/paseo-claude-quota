@@ -53,6 +53,15 @@ test("saves what ChatGPT sends with a reply", async () => {
   assert.deepEqual(readdirSync(path.join(pi.data, "accounts")), ["chatgpt.pi.unknown.json"]);
 });
 
+test("notes when ChatGPT listed every limit, at the time of the numbers", async () => {
+  const pi = await load();
+  await pi.stream(limits(7));
+  const first = await pi.reading();
+  assert.equal(first?.completeAt, first?.windows[0]?.observedAt);
+  await pi.stream(limits(5, { limit_name: "codex_mini" }));
+  assert.equal((await pi.reading())?.completeAt, first?.completeAt);
+});
+
 test("reads the headers when Pi falls back to HTTP", async () => {
   const pi = await load();
   await pi.respond({ "x-codex-primary-used-percent": "12", "x-codex-primary-window-minutes": "300", "x-codex-primary-reset-at": String(RESET) });

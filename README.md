@@ -57,7 +57,7 @@ The switch covers the Claude provider and any provider that extends it with its 
 ## What to expect
 
 - The Claude row says there is no data until Claude's first reply in a new or reopened session, unless another connected host already has a reading. The ChatGPT row appears with its first reading.
-- Readings over an hour old are dimmed. You can change the time in settings. After a window resets, it shows "—" until the next reply, because another device may already have used the new window. A Claude limit that your plan no longer has disappears at its reset time. For ChatGPT it stays as "—" for a week.
+- Readings over an hour old are dimmed. You can change the time in settings. After a window resets, it shows "—" until the next reply, because another device may already have used the new window. A limit that your plan no longer has disappears after its reset time.
 - If a service resets a limit ahead of time, the new numbers arrive with the next reply, and the details say when it was reset. None of these tools gets a notice about it, so the plugin works it out from the new reset time.
 - Pi and Codex on the same ChatGPT account show as one, once both have reported the same plan and reset time. Until then, the Pi reading is listed separately as "account unknown".
 - After you switch Claude accounts, sessions that were already open stop contributing until you reopen them. This keeps one account's numbers from appearing under another.

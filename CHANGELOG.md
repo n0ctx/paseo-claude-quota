@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A ChatGPT limit that your plan no longer has disappears after its reset time. It used to stay as "—" for a week.
+
 ## 0.0.3
 
 - The plugin is now called Quota. Its ID is still `claude-quota`, so an update keeps your settings and readings.

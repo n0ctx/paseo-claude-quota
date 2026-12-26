@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 import { CodexQuota, watchCodex } from "../server/codex.ts";
+import { combine } from "../shared/quota.ts";
 
 const START = Date.now() - 3_600_000;
 const at = (second: number) => new Date(START + second * 1000).toISOString();
@@ -84,6 +85,24 @@ test("an old session found late does not undo a newer refusal or format", async 
   s.write("b", meta(0), refused(2), count(3, slot(50)));
   const [reading] = await read(s.home, quota);
   assert.deepEqual([reading?.limitReached?.at, reading?.formatChanged, reading?.windows[0]?.usedPct], [at(10), true, 98]);
+});
+
+test("a limit the plan no longer has goes once it has reset, and a used one waits for news", async () => {
+  const shown = async (home: string, now: number) => {
+    const [first, ...rest] = await read(home);
+    return combine("x", [first!, ...rest], now).windows.map((w) => [w.id, w.usedPct]);
+  };
+  const reset = START / 1000 + 3600;
+  const both = count(1, slot(10, reset, 300), { secondary: slot(20) });
+  const later = (reset + 60) * 1000;
+  const s = setup();
+  s.write("a", meta(0), both);
+  assert.deepEqual(await shown(s.home, later), [["codex:300", null], ["codex:10080", 20]]);
+  s.write("a", meta(0), both, count(2, slot(21), { limit_id: "codex_mini" }), count(3, { percent: 1 }, { secondary: slot(21) }));
+  assert.equal((await shown(s.home, later)).some(([id]) => id === "codex:300"), true, "neither lists the plan's limits");
+  s.write("a", meta(0), both, count(2, slot(21), { plan_type: "prolite" }));
+  assert.deepEqual(await shown(s.home, later - 120_000), [["codex:300", 10], ["codex:10080", 21]]);
+  assert.deepEqual(await shown(s.home, later), [["codex:10080", 21]]);
 });
 
 test("limits with their own name stay apart", async () => {

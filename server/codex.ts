@@ -56,12 +56,15 @@ interface Observation {
   windows: { window: SavedWindow; repeated: boolean }[];
   limitReached: boolean;
   unreadable: boolean;
+  /** Lists every limit of the plan, so one that is missing is gone. */
+  complete: boolean;
 }
 
 interface Known {
   plan: string | null;
   planAt: string;
   windows: Map<string, SavedWindow>;
+  completeAt: string | null;
   limitReached: Reading["limitReached"];
   formatChanged: boolean;
   formatAt: string;
@@ -109,14 +112,14 @@ export class CodexQuota {
   }
 
   readings(): Reading[] {
-    return [...this.known].map(([key, { plan, windows, limitReached, formatChanged }]) => ({
+    return [...this.known].map(([key, { plan, windows, completeAt, limitReached, formatChanged }]) => ({
       subscription: "chatgpt",
       harness: "codex",
       key: key || null,
       label: "",
       plan: chatgptPlan(plan),
       windows: [...windows.values()],
-      completeAt: null,
+      completeAt,
       limitReached,
       formatChanged,
       signedIn: false,
@@ -183,27 +186,33 @@ export class CodexQuota {
     return observations;
   }
 
-  private apply({ session, at, plan, windows, limitReached, unreadable }: Observation): boolean {
+  private apply({ session, at, plan, windows, limitReached, unreadable, complete }: Observation): boolean {
     if (Date.parse(at) <= this.ignoreBefore) return false;
     const key = this.accountAt(session, at) ?? "";
     const known: Known = this.known.get(key) ?? {
       plan: null,
       planAt: "",
       windows: new Map(),
+      completeAt: null,
       limitReached: null,
       formatChanged: false,
       formatAt: "",
     };
     this.known.set(key, known);
     if (plan && at >= known.planAt) Object.assign(known, { plan, planAt: at });
+    let current = complete;
     for (const { window, repeated } of windows) {
       const saved = known.windows.get(window.id);
       if (saved && Date.parse(saved.observedAt) >= Date.parse(at)) continue;
       // Codex can write its last numbers again without asking. Another session may know better.
       const newer = saved && (!sameReset(saved.resetsAt, window.resetsAt) || saved.usedPct > window.usedPct);
-      if (repeated && newer) continue;
+      if (repeated && newer) {
+        current = false;
+        continue;
+      }
       known.windows.set(window.id, { ...window, replaced: replacedBy(saved, window) });
     }
+    if (current && at > (known.completeAt ?? "")) known.completeAt = at;
     // Files are not read in the order they were written: an old session can be found late.
     if (limitReached && at > (known.limitReached?.at ?? "")) known.limitReached = { at, resetsAt: null };
     if ((windows.length > 0 || unreadable) && at >= known.formatAt) {
@@ -263,7 +272,7 @@ function readLine(line: Buffer, session: Session): Observation | null {
   if (payload.type === "thread_settings_applied" && payload.thread_id === session.meta?.id) session.own = true;
   const at = z.iso.datetime().safeParse(message.timestamp);
   if (!session.own || !at.success) return null;
-  const base = { session, at: at.data, plan: null, windows: [], limitReached: false, unreadable: false };
+  const base = { session, at: at.data, plan: null, windows: [], limitReached: false, unreadable: false, complete: false };
   if (payload.type === "task_complete") {
     const error = payload.error as { codex_error_info?: unknown } | null | undefined;
     return error?.codex_error_info === "usage_limit_exceeded" ? { ...base, limitReached: true } : null;
@@ -295,7 +304,9 @@ function readLimits(value: unknown, base: Observation): Observation | null {
     const repeated = last !== undefined && last.usedPct === usedPct && sameReset(last.resetsAt, window.resetsAt);
     return [{ window, repeated }];
   });
-  return { ...base, plan: plan ?? null, windows, unreadable: windows.length === 0 };
+  // Codex reports a plan's own limits together. A limit on one model comes separately.
+  const complete = (limit ?? "codex") === "codex" && windows.length === slots.length;
+  return { ...base, plan: plan ?? null, windows, unreadable: windows.length === 0, complete };
 }
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
