@@ -187,12 +187,26 @@ test("numbers of a reply that failed or was stopped do not go to the user of the
   });
 });
 
+test("a refusal that comes with numbers goes by those", async () => {
+  const pi = await load();
+  await pi.stream(plan(30, 50), "openai-codex", "user-1");
+  await pi.stream(mini(20, 0), "openai-codex", "user-1");
+  pi.send(plan(100));
+  await pi.stream({ type: "error", error: { type: "usage_limit_reached", plan_type: "prolite", resets_at: RESET } });
+  assert.deepEqual(await cards(pi.data), { "pi:0": [100, "refused"], [`user:${USER}`]: [30, 20] });
+});
+
 test("limits that come apart in one reply have one time", async () => {
   const pi = await load();
   pi.send(plan(12));
   await new Promise((resolve) => setTimeout(resolve, 3));
-  await pi.stream(mini(80));
+  pi.send(mini(80));
+  const seenAt = Date.now();
+  await new Promise((resolve) => setTimeout(resolve, 3));
+  pi.send({ type: "response.completed", response: {} });
+  await pi.settle();
   const reading = await pi.reading();
+  assert.ok(Date.parse(reading!.completeAt!) <= seenAt, "not the end of the reply");
   assert.equal(new Set([...reading!.windows.map((w) => w.observedAt), reading!.completeAt]).size, 1);
   assert.deepEqual(await cards(pi.data, codex("X", 11, 0)), { X: [12, 80] });
 });

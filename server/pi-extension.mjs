@@ -251,7 +251,9 @@ async function store(dataDir, update, userKey) {
   if (existsSync(join(dataDir, "off-pi"))) return;
   const { plan, windows, completeAt, unreadable, limitReached } = update;
   const directory = join(dataDir, "accounts");
-  const refused = !userKey && limitReached?.resetsAt ? await refusedFile(directory, update) : null;
+  // One that comes with numbers has those to go by.
+  const isAlone = !userKey && limitReached?.resetsAt && Object.keys(windows).length === 0;
+  const refused = isAlone ? await refusedFile(directory, update) : null;
   const file = join(directory, refused ?? `chatgpt.pi.${userKey ?? "unknown"}.json`);
   const previous = await readSaved(file);
   // Another plan means another account, or new limits. Either way the old numbers say nothing.

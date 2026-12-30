@@ -208,6 +208,10 @@ test("the Usage view has one ChatGPT card after a period was cut short", () => {
   const second = [chatgpt({ key: "b".repeat(64), userKey: "v", windows: [window(40, 9000, -100)] }), chatgpt({ harness: "pi", key: null, userKey: "v", windows: [window(40, 9000, -101)] })];
   const both = listAccounts("chatgpt", { readings: [old, named, ...second], harnesses: ALL, showEmail: true }, NOW);
   assert.deepEqual([both.map(({ key }) => key), chatgptSessionAccount(session, both, null)?.key], [[A, "b".repeat(64)], "b".repeat(64)]);
+  // A limit on one model that nobody named says nothing about the account.
+  const mini = { ...window(80, 3000, -1), id: "codex_mini:10080", scope: "Codex Mini" };
+  const loose = listAccounts("chatgpt", { readings: [named, ...second, chatgpt({ harness: "pi", key: null, windows: [mini] })], harnesses: ALL, showEmail: true }, NOW);
+  assert.deepEqual([loose.length, chatgptSessionAccount(session, loose, null)?.key], [3, "b".repeat(64)]);
   // It still tells which account Pi used last.
   const before = second.map((reading) => ({ ...reading, windows: [window(40, 9000, -3000)] }));
   assert.equal(chatgptSessionAccount(session, listAccounts("chatgpt", { readings: [...before, old, named], harnesses: ALL, showEmail: true }, NOW), null)?.key, A);

@@ -247,6 +247,11 @@ test("a second account of one person stays apart, also while no harness has name
   for (const [used, observed, resets] of [[90, -8 * DAY, 5000 - 8 * DAY], [4, -5, 5000], [1, -5, 7 * DAY - 30], [0, -5, 7 * DAY - 5]] as const) {
     assert.deepEqual(ids(week(used, observed, resets), mini(week(80, -9, 3000))).map(([id]) => id), ["chatgpt:X"], `${resets}`);
   }
+  // Without use a limit has no period, and a number that Codex wrote again is as old as it was.
+  const pair = (first: SavedWindow, second: SavedWindow) => accounts(host(codex({ userKey: "u", windows: [first] }), pi({ userKey: "u", windows: [second] }))).length;
+  assert.equal(pair(week(0, -60, 5000), week(55, -5, 2000)), 1);
+  assert.equal(pair({ ...week(60, -5, 5000), since: at(-3 * DAY) }, week(4, -20, 6 * DAY)), 1);
+  assert.equal(pair(week(60, -5, 5000), week(4, -20, 6 * DAY)), 2);
 });
 
 test("an old reading does not come back when the period that was cut short would have ended", () => {

@@ -370,7 +370,7 @@ export const areApart = (a: Reading, b: Reading): boolean =>
     b.windows.some((other) => {
       if (window.id !== other.id || !window.usedPct || !other.usedPct || sameReset(window.resetsAt, other.resetsAt)) return false;
       const isAfterStart = (seen: SavedWindow, { resetsAt, durationSeconds }: SavedWindow) =>
-        durationSeconds !== null && time(seen.observedAt) > time(resetsAt) - durationSeconds * 1000 + LATE_BY_MS;
+        durationSeconds !== null && time(seen.since ?? seen.observedAt) > time(resetsAt) - durationSeconds * 1000 + LATE_BY_MS;
       return isAfterStart(window, other) && isAfterStart(other, window);
     }),
   );
