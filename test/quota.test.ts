@@ -209,7 +209,7 @@ test("a user ID joins Pi to the user's only account, and never to another user's
   assert.deepEqual(inferred(codex({ windows: [week(40, -300)] }), pi({ userKey: "u", windows: [week(55, -1)] })), [["chatgpt:X", true]]);
 });
 
-test("a number that Codex wrote again never hides a newer period", () => {
+test("a number that Codex wrote again does not hide a newer period", () => {
   const repeated = (usedPct: number, observed: number, first: number, resets: number): SavedWindow => ({ ...week(usedPct, observed, resets), since: at(first) });
   const shown = (a: SavedWindow, b: SavedWindow, now = NOW) => {
     const readings = [codex({ userKey: "u", windows: [a] }), pi({ userKey: "u", windows: [b] })] as const;
@@ -227,6 +227,13 @@ test("a number that Codex wrote again never hides a newer period", () => {
   assert.deepEqual(shown(repeated(14, -1, -20, 5000), early), [14, at(-1)], "also when it is written again");
   assert.deepEqual(shown(repeated(3, -1, -50, 7 * DAY - 60), week(14, -30, 5000)), [3, at(-1)], "a late number of the old period");
   assert.deepEqual(shown(week(14, -1, 5000), early), [14, at(-1)], "nothing says that it is old");
+  // The vendor moved the reset forward, and another host still writes the number from before.
+  const [moved, old] = [repeated(2, -30, -240, 3000), repeated(16, -60, -1200, 4500)];
+  assert.deepEqual(shown(moved, old), [2, at(-30)]);
+  const three = [moved, old, week(17, -500, 4500)].map((window) => codex({ windows: [window] }));
+  for (const [a, b, c] of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] as const) {
+    assert.equal(combine("a", [three[a]!, three[b]!, three[c]!], NOW).windows[0]?.usedPct, 2, "in any order");
+  }
 });
 
 /** A week that began an hour ago, after the vendor cut one short that would have ended at 2000. */

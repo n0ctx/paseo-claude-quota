@@ -267,9 +267,11 @@ function supersedes(a: SavedWindow, b: SavedWindow): boolean {
   return !outdated(a, b);
 }
 
+const firstSeen = ({ since, observedAt }: SavedWindow) => time(since ?? observedAt);
 const outdated = (later: SavedWindow, earlier: SavedWindow) =>
-  time(later.since ?? later.observedAt) < time(earlier.observedAt) &&
-  (sameReset(later.resetsAt, earlier.resetsAt) ? later.usedPct < earlier.usedPct : time(later.resetsAt) < time(earlier.resetsAt));
+  sameReset(later.resetsAt, earlier.resetsAt)
+    ? later.usedPct < earlier.usedPct && firstSeen(later) < time(earlier.observedAt)
+    : time(later.resetsAt) < time(earlier.resetsAt) && firstSeen(later) < firstSeen(earlier);
 
 const harnessesOf = (readings: Reading[]) => HARNESSES.filter((harness) => readings.some((r) => r.harness === harness));
 
