@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -150,6 +150,11 @@ test("sessions of an extra account are collected, but only where Paseo can wrap 
   const opened = await s.open("work", can("work"));
   assert.ok(opened?.wrap);
   assert.equal(opened.provider, "work", "the session stays on its own account");
+  const sharedKey = { claude: { env: { ANTHROPIC_API_KEY: "k" } }, plain: { extends: "claude" }, work };
+  writeFileSync(path.join(s.home, "config.json"), JSON.stringify({ agents: { providers: { ...sharedKey, key, glm } } }));
+  assert.equal(await s.open("plain", can("plain")), undefined, "it inherits the key");
+  assert.equal(await s.open("claude"), undefined);
+  assert.ok((await s.open("work", can("work")))?.wrap, "its own folder keeps the key out");
   for (const id of ["key", "glm", "mine", "gone"]) assert.equal(await s.open(id, can(id)), undefined, id);
 });
 
@@ -164,6 +169,14 @@ test("a Codex account added while Paseo runs is read from its own folder", async
   const work = { extends: "codex", instanceSettings: { codexHome: { mode: "managed" } } };
   writeFileSync(path.join(s.home, "config.json"), JSON.stringify({ agents: { providers: { "codex-work": work } } }));
   await s.open("codex-work");
+  await wait(300);
+  assert.equal((await s.chatgpt()).length, 1);
+  // The same choice on Paseo's own provider.
+  renameSync(path.join(s.home, "providers", "codex-work"), path.join(s.home, "providers", "codex"));
+  await s.choose(ready({ codex: false }));
+  writeFileSync(path.join(s.home, "config.json"), JSON.stringify({ agents: { providers: { codex: { instanceSettings: work.instanceSettings } } } }));
+  await s.choose(ready());
+  await s.open("codex");
   await wait(300);
   assert.equal((await s.chatgpt()).length, 1);
 });

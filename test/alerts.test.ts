@@ -97,6 +97,15 @@ test("an account that gets its name later is not news", async () => {
   assert.deepEqual(await check(host(chatgpt({ harness: "codex", key: "k", userKey: "u" }))), []);
 });
 
+test("two accounts with the same reset each get their own", async () => {
+  const { check } = start();
+  const b = (week: number) => reading(week, 10, { key: "B", label: "b@example.invalid" });
+  assert.equal((await check(host(reading(80), b(50)))).length, 1);
+  assert.equal((await check(host(reading(80), b(85)))).length, 1);
+  assert.equal((await check(host(reading(96), b(97)))).length, 2);
+  assert.equal((await check(host(reading(96), b(97)))).length, 0);
+});
+
 test("one that fails is tried again, and the others are not repeated", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "alerts-"));
   const titles: string[] = [];

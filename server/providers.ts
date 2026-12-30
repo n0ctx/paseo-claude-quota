@@ -14,27 +14,30 @@ export interface SessionProvider {
   harness: Harness;
   /** Added by the user, such as a second account. */
   custom: boolean;
-  /** The folder an extra account has to itself. */
+  /** The folder it has to itself, which other sessions do not use. */
   folder: string | undefined;
 }
 
-export const isOwnProvider = (id: string) => HARNESS_OF.has(id);
-
 /** What runs a session on this provider, or undefined if it spends no subscription this plugin reads. */
 export function sessionProvider(config: PaseoConfig | null, id: string, paseoHome: string): SessionProvider | undefined {
-  const own = HARNESS_OF.get(id);
-  if (own) return { base: id, harness: own, custom: false, folder: undefined };
-  const provider = config?.agents?.providers?.[id];
-  const harness = HARNESS_OF.get(provider?.extends ?? "");
-  if (!provider?.extends || !harness || paysOtherwise(provider)) return;
-  return { base: provider.extends, harness, custom: true, folder: accountFolder(id, provider, paseoHome) };
+  const providers = config?.agents?.providers ?? {};
+  const provider = providers[id] ?? {};
+  const custom = !HARNESS_OF.has(id);
+  const base = custom ? (provider.extends ?? "") : id;
+  const harness = HARNESS_OF.get(base);
+  if (!harness) return;
+  const folder = accountFolder(id, provider, paseoHome);
+  // Paseo keeps the base provider's keys from an account with its own folder.
+  const env = custom && !folder ? { ...providers[base]?.env, ...provider.env } : provider.env;
+  if (paysOtherwise(base, { ...provider, env })) return;
+  return { base, harness, custom, folder };
 }
 
 /** An API key or another service, whose replies bring no quota. */
-function paysOtherwise({ extends: base, env = {}, instanceSettings: { credentialSource, baseUrl } = {} }: Provider): boolean {
+function paysOtherwise(base: string, { env = {}, instanceSettings: { credentialSource, baseUrl } = {} }: Provider): boolean {
   if (typeof credentialSource === "string" && credentialSource !== "cli_login") return true;
   if (typeof baseUrl === "string" && baseUrl.trim()) return true;
-  return base === "claude" ? usesOtherCredentials(env) : Boolean(env.OPENAI_BASE_URL?.trim());
+  return base === "claude" ? usesOtherCredentials(env) : base === "codex" && Boolean(env.OPENAI_BASE_URL?.trim());
 }
 
 /** The folder of an extra account, by the rules Paseo starts it with since 0.23. */

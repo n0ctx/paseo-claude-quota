@@ -6,7 +6,7 @@ import { CodexQuota, watchCodex } from "./server/codex.ts";
 import { CollectorHealth } from "./server/health.ts";
 import { paseoHomeOf } from "./server/home.ts";
 import { collectorLaunch, piCollector } from "./server/launch.ts";
-import { isOwnProvider, sessionProvider } from "./server/providers.ts";
+import { sessionProvider } from "./server/providers.ts";
 import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
 import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readHostId, readLanguage, saveLanguage } from "./server/store.ts";
 import { applyTerminal, type TerminalHarness, type TerminalState } from "./server/terminals.ts";
@@ -85,7 +85,6 @@ export default function contribute(server: PluginServerContext) {
   const unsubscribeSettings = settings.subscribe(applyHarnesses);
   void pruneReadings(dataDir).catch((error) => console.error("Could not prune old quota files", error));
 
-  const configFor = async (provider: string) => (isOwnProvider(provider) ? null : readPaseoConfig(paseoHome));
   /** Providers added by the user that Paseo can start with a wrap. It refuses to open a session on any other. */
   const wrappable = new Set<string>();
   const canWrap = async (id: string, paseo: PluginHookContext["paseo"]) => {
@@ -100,9 +99,10 @@ export default function contribute(server: PluginServerContext) {
   };
 
   server.addHook("agent.open.before", async ({ request: opened }, { paseo }) => {
-    const provider = sessionProvider(await configFor(opened.provider), opened.provider, paseoHome);
+    const config = await readPaseoConfig(paseoHome);
+    const provider = sessionProvider(config, opened.provider, paseoHome);
     if (!provider) return;
-    if (provider.custom && provider.harness === "codex") applyHarnesses();
+    if (provider.harness === "codex" && codexHomes(config, env).join("\n") !== watchedHomes) applyHarnesses();
     if (provider.custom && provider.harness !== "codex" && process.platform !== "win32" && !(await canWrap(opened.provider, paseo))) return;
     const request = { ...opened, provider: provider.base };
     // What is installed for terminals loads in Paseo's sessions as well.
@@ -122,7 +122,7 @@ export default function contribute(server: PluginServerContext) {
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
     if (outcome.kind !== "completed") return;
     try {
-      const provider = sessionProvider(await configFor(agent.provider), agent.provider, paseoHome);
+      const provider = sessionProvider(await readPaseoConfig(paseoHome), agent.provider, paseoHome);
       if (!provider) return;
       const { harness, base } = provider;
       if (!(await readDisplay()).harnesses[harness]) return;

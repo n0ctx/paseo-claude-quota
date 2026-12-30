@@ -55,10 +55,12 @@ export class QuotaAlerts {
     const parsed = fileSchema.safeParse(await readJson(this.file));
     const saved = parsed.success ? parsed.data : {};
     const open = Object.fromEntries(Object.entries(saved).filter(([, { resetsAt }]) => Date.parse(resetsAt) > now));
-    for (const { accounts } of viewQuota(host, [host], now)) {
+    const sections = viewQuota(host, [host], now);
+    const listed = new Set(sections.flatMap(({ accounts }) => accounts.map(({ id }) => id)));
+    for (const { accounts } of sections) {
       for (const account of accounts) {
         const label = accounts.length > 1 ? account.label : "";
-        for (const { id, window, said } of account.windows.flatMap((window) => findNews(account, window, open, staleAfterMs, now))) {
+        for (const { id, window, said } of account.windows.flatMap((window) => findNews(account, window, open, listed, staleAfterMs, now))) {
           try {
             // Without a key: Paseo drops a second one within a minute, and 95% can follow 80% that fast.
             const { status } = await this.send(compose(account, window, label, staleAfterMs, now, language));
@@ -81,20 +83,28 @@ export class QuotaAlerts {
   }
 }
 
-/** An account can first be known by its user, or by nothing. Two accounts do not share a reset, so that tells it is the same. */
-function saidBefore(account: Account, window: QuotaWindow, resetsAt: string, known: Record<string, Said>): Said {
-  const same = Object.entries(known).filter(
-    ([id, said]) => id.startsWith(`${account.subscription}:`) && id.endsWith(`/${window.id}`) && sameReset(said.resetsAt, resetsAt),
-  );
-  const exact = same.find(([id]) => id === `${account.id}/${window.id}`);
-  return (exact ?? same[0])?.[1] ?? { resetsAt, level: 0, short: false };
+/** `chatgpt:user:…` or `chatgpt:pi:0`, for an account that no harness has named yet. */
+const isUnnamed = (accountId: string) => accountId.split(":").length > 2;
+
+/**
+ * What was said about a limit, also under the ID the account had before a harness named it. An
+ * account that is still listed keeps what was said about it to itself.
+ */
+function saidBefore(account: Account, window: QuotaWindow, resetsAt: string, known: Record<string, Said>, listed: ReadonlySet<string>): Said {
+  const about = Object.entries(known).flatMap(([id, said]) => {
+    const accountId = id.slice(0, id.indexOf("/"));
+    if (id !== `${accountId}/${window.id}` || !sameReset(said.resetsAt, resetsAt)) return [];
+    const renamed = accountId.startsWith(`${account.subscription}:`) && !listed.has(accountId) && (isUnnamed(accountId) || isUnnamed(account.id));
+    return accountId === account.id || renamed ? [said] : [];
+  });
+  return { resetsAt, level: Math.max(0, ...about.map(({ level }) => level)), short: about.some(({ short }) => short) };
 }
 
-function findNews(account: Account, window: QuotaWindow, known: Record<string, Said>, staleAfterMs: number, now: number): Finding[] {
+function findNews(account: Account, window: QuotaWindow, known: Record<string, Said>, listed: ReadonlySet<string>, staleAfterMs: number, now: number): Finding[] {
   const { usedPct, resetsAt, observedAt, durationSeconds } = window;
   if (usedPct === null || resetsAt === null || now - Date.parse(observedAt) > NEWS_FOR_MS) return [];
   const id = `${account.id}/${window.id}`;
-  const before = saidBefore(account, window, resetsAt, known);
+  const before = saidBefore(account, window, resetsAt, known, listed);
   const level = LEVELS.findLast((level) => usedPct >= level) ?? 0;
   const long = durationSeconds !== null && durationSeconds >= FORECAST_ALERT_FROM_S;
   const short = level > 0 || (long && forecast(window, now, staleAfterMs)?.verdict === "short");
