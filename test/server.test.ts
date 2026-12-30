@@ -14,13 +14,13 @@ const ready = (harnesses: Partial<Display["harnesses"]> = {}) => ({
   values: { ...defaultDisplay, harnesses: { ...defaultDisplay.harnesses, ...harnesses } },
 }) satisfies State;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const count = (used: number) =>
+const count = (used: number, resetsIn = 86_400) =>
   `${JSON.stringify({
     timestamp: new Date().toISOString(),
     type: "event_msg",
     payload: {
       type: "token_count",
-      rate_limits: { limit_id: "codex", plan_type: "plus", primary: { used_percent: used, window_minutes: 10_080, resets_at: Date.now() / 1000 + 86_400 } },
+      rate_limits: { limit_id: "codex", plan_type: "plus", primary: { used_percent: used, window_minutes: 10_080, resets_at: Date.now() / 1000 + resetsIn } },
     },
   })}\n`;
 
@@ -129,13 +129,28 @@ test("terminal collectors come and go with their switch and their harness", asyn
 });
 
 test("a new reading over 80% notifies in the app's language, unless alerts are off", async (t) => {
-  const s = await start(t, { ...ready(), values: { ...ready().values, alerts: false } });
+  const s = await start(t, { ...ready(), values: { ...ready().values, alerts: { ...ready().values.alerts, percent: { ...ready().values.alerts.percent, on: false } } } });
   await s.call("language.set", { locale: "zh-CN" });
   appendFileSync(s.session, count(81));
   await wait(3500);
   assert.deepEqual(s.sent, []);
   await s.choose(ready());
   assert.deepEqual(s.sent.map((input) => (input as { title: string }).title), ["ChatGPT · 每周额度已用 81%"], "said as soon as they are on");
+});
+
+test("a reset notifies although nothing else has changed", async (t) => {
+  const { alerts } = ready().values;
+  const on = { status: "ready" as const, values: { ...ready().values, alerts: { ...alerts, reset: { ...alerts.reset, on: true } } } };
+  const s = await start(t, on);
+  appendFileSync(s.session, count(20, 6));
+  await wait(3500);
+  await s.choose(on);
+  assert.deepEqual(s.sent, []);
+  await wait(3000);
+  // Stands for the look every 30 seconds.
+  await s.choose(on);
+  await s.choose({ status: "invalid" });
+  assert.deepEqual(s.sent.map((input) => (input as { title: string }).title), ["ChatGPT · Weekly: limit reset"]);
 });
 
 test("sessions of an extra account are collected, but only where Paseo can wrap them", async (t) => {

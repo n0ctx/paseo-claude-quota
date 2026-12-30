@@ -291,7 +291,7 @@ test("settings from before harnesses keep their meaning", async () => {
   const migrate = async (values: unknown) => displaySettings.schema.parse(await displaySettings.migrate?.(values, 1));
   const before = { measure: "left", staleAfter: "3h", showEmail: false };
   const added = { pinned: { claude: null, chatgpt: null }, terminals: { "claude-code": false, pi: false } };
-  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, ...added, alerts: true, sidebarLimits: "shortest", harnesses: ALL });
+  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, ...added, alerts: defaultDisplay.alerts, sidebarLimits: "shortest", harnesses: ALL });
   // Saved by 0.0.3 and 0.0.4, which have the same version number.
   const { alerts: _alerts, ...latest } = defaultDisplay;
   assert.deepEqual(displaySettings.schema.parse(latest), defaultDisplay);

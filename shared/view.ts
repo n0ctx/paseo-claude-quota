@@ -1,6 +1,7 @@
 import {
   combine,
   hasOpenWindow,
+  isShort,
   lastSeen,
   looksSame,
   SUBSCRIPTIONS,
@@ -61,6 +62,13 @@ export function viewQuota(own: HostReadings, all: readonly HostReadings[], now: 
       },
     ];
   });
+}
+
+/** Whether this host's plans are known and none has a limit shorter than a day, as on the largest ones. */
+export function hasOnlyLongLimits(own: HostReadings, now: number): boolean {
+  const windows = viewQuota(own, [own], now).flatMap(({ accounts }) => accounts.flatMap((account) => account.windows));
+  const general = windows.filter(({ scope, durationSeconds }) => scope === null && durationSeconds !== null);
+  return general.length > 0 && !general.some(isShort);
 }
 
 const userId = (subscription: Subscription, userKey: string) => `${subscription}:user:${userKey}`;

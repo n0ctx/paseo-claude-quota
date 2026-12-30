@@ -214,17 +214,21 @@ function sourcesOf(placed: { window: QuotaWindow; reading: HostedReading }[]): S
  * have been used since. Null when there is nothing to compare: a limit without use may not have
  * started, and one that is used up is over.
  */
-export function timeShare({ usedPct, resetsAt, durationSeconds, observedAt }: QuotaWindow, now: number, staleAfterMs: number): number | null {
-  if (!usedPct || usedPct >= 100 || resetsAt === null || durationSeconds === null) return null;
-  const collected = time(observedAt);
+export function timeShare(window: QuotaWindow, now: number, staleAfterMs: number): number | null {
+  if (!window.usedPct || window.usedPct >= 100) return null;
+  const collected = time(window.observedAt);
   // Another host's clock may be ahead of this one.
-  const at = Math.max(collected, Math.min(now, collected + staleAfterMs));
-  const left = (time(resetsAt) - at) / (durationSeconds * 1000);
-  return Math.min(100, Math.max(0, 100 * (1 - left)));
+  return periodShare(window, Math.max(collected, Math.min(now, collected + staleAfterMs)));
+}
+
+/** The share of a limit's period that has passed at `at`, whatever is known about its use. */
+export function periodShare({ resetsAt, durationSeconds }: Pick<QuotaWindow, "resetsAt" | "durationSeconds">, at: number): number | null {
+  if (resetsAt === null || durationSeconds === null) return null;
+  return Math.min(100, Math.max(0, 100 * (1 - (time(resetsAt) - at) / (durationSeconds * 1000))));
 }
 
 /** Before this share of a period has passed, a few busy minutes would decide the whole forecast. */
-const FORECAST_FROM_PCT = 10;
+export const FORECAST_FROM_PCT = 10;
 /** A forecast this near to 100% could go either way. */
 const CLOSE_PCT = 5;
 
@@ -271,6 +275,9 @@ function activeLimit(readings: Reading[], latest: string | undefined, now: numbe
   const end = limit.resetsAt ? time(limit.resetsAt) : time(limit.at) + FORGET_AFTER_MS;
   return end > now ? limit : null;
 }
+
+/** Whether a limit counts as "5 hours" or as "weekly" in the choice of alerts. */
+export const isShort = ({ durationSeconds }: Pick<QuotaWindow, "durationSeconds">) => durationSeconds !== null && durationSeconds < DAY_MS / 1000;
 
 /** Shortest first, and limits on everything before limits on one model. */
 function byLength(a: QuotaWindow, b: QuotaWindow): number {

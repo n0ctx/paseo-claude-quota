@@ -143,9 +143,11 @@ export default function contribute(server: PluginServerContext) {
   const alerts = new QuotaAlerts(dataDir, (input) => server.notifications.send(input));
   const stopAlerts = watchSnapshot(
     dataDir,
-    async () => ({ host: await readHost(), display: await readDisplay() }),
+    // The time makes every look count: a limit can reset without anything else changing.
+    async () => ({ host: await readHost(), display: await readSaved(), now: Date.now() }),
     ({ host, display }) => {
-      if (display.alerts) void readLanguage(dataDir).then((locale) => alerts.check(host, STALE_AFTER_MS[display.staleAfter], locale));
+      // Unknown choices send nothing and forget nothing.
+      if (display) void readLanguage(dataDir).then((locale) => alerts.check(host, display, locale));
     },
     (listener) => {
       const unsubscribe = [settings.subscribe(listener), codex.onChange(listener)];

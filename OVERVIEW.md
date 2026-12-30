@@ -18,7 +18,7 @@ Reopen running Claude and Pi sessions. Only sessions opened after the install ar
 
 Requires Paseo 0.22.4 or later, and at least one of the three tools signed in to a Claude or ChatGPT account. On Windows, Pi is read only after you turn it on under **Terminal sessions**. Windows support has not been tested on a real computer yet.
 
-When a limit is used up, the sidebar shows the time left until it resets instead of the percentage. A thin line on each bar marks an even pace through the period. The details say how much will be used by the reset, or when the limit runs out. A notification tells you at 80%, at 95%, and when a weekly limit is likely to run out early. A warning sign means that a limit on a single model is used up, while the rest of the plan still works.
+When a limit is used up, the sidebar shows the time left until it resets instead of the percentage. A thin line on each bar marks an even pace through the period. The details say how much will be used by the reset, or when the limit runs out. Notifications can tell you when a percentage you set is reached, when you get ahead of an even pace, and when a limit resets. You choose them for the 5-hour and the weekly limit separately. A warning sign means that a limit on a single model is used up, while the rest of the plan still works.
 
 ## With Paseo's built-in Claude usage
 

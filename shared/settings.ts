@@ -7,6 +7,8 @@ const LIMITS_BEFORE_2: Record<string, string> = { five_hour: "shortest", seven_d
 const pinSchema = z.object({ id: z.string(), userKey: z.string().nullable() });
 export type Pin = z.infer<typeof pinSchema>;
 
+const levelSchema = z.object({ on: z.boolean().default(true), at: z.number().int().min(1).max(99).default(80) }).prefault({});
+
 export const displaySettings = defineSettings({
   id: "display",
   scope: "host",
@@ -17,8 +19,17 @@ export const displaySettings = defineSettings({
     measure: z.enum(["used", "left"]).default("used"),
     staleAfter: z.enum(["30m", "1h", "3h", "12h"]).default("1h"),
     showEmail: z.boolean().default(true),
-    /** Notifications when a limit is nearly used up or likely to run out early. */
-    alerts: z.boolean().default(true),
+    /** Notifications. "short" is a limit of less than a day, such as 5 hours, and "long" any other. */
+    alerts: z
+      .object({
+        /** Once per period, when this much is used. */
+        percent: z.object({ on: z.boolean().default(true), short: levelSchema, long: levelSchema }).prefault({}),
+        /** When the reset time comes. */
+        reset: z.object({ on: z.boolean().default(false), short: z.boolean().default(true), long: z.boolean().default(true) }).prefault({}),
+        /** Each time use gets ahead of an even pace. Short limits are used in bursts, so theirs starts off. */
+        pace: z.object({ on: z.boolean().default(true), short: z.boolean().default(false), long: z.boolean().default(true) }).prefault({}),
+      })
+      .prefault({}),
     /** Off stops collecting from the harness as well as showing it. */
     harnesses: z
       .object({
@@ -44,6 +55,7 @@ export const displaySettings = defineSettings({
 });
 
 export type Display = z.infer<typeof displaySettings.schema>;
+export type AlertChoice = Display["alerts"];
 export const defaultDisplay: Display = displaySettings.schema.parse({});
 /** For when the saved choices cannot be read. The user may have hidden the email or turned a harness off. */
 export const fallbackDisplay: Display = {
