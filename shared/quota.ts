@@ -92,8 +92,8 @@ export interface Account {
   formatChanged: boolean;
   /** Where the numbers shown come from. */
   harnesses: Harness[];
-  /** Every harness that has reported on the account, also with numbers that are now older. */
-  reportedBy: Harness[];
+  /** When each harness last reported on the account, also with numbers that are now older. 0 if those no longer count. */
+  reportedAt: Partial<Record<Harness, number>>;
 }
 
 const DAY_MS = 86_400_000;
@@ -193,7 +193,9 @@ export function combine(id: string, readings: [HostedReading, ...HostedReading[]
     limitReached: activeLimit(readings, latest?.window.observedAt, now),
     formatChanged: (sources.length > 0 ? sources : readings).some(({ formatChanged }) => formatChanged),
     harnesses: harnessesOf(sources.length > 0 ? sources : readings),
-    reportedBy: harnessesOf(readings),
+    reportedAt: Object.fromEntries(
+      harnessesOf(readings).map((harness) => [harness, Math.max(...readings.filter((r) => r.harness === harness).map(lastSeen))]),
+    ),
   };
 }
 
@@ -316,15 +318,15 @@ function cutShortAt(window: SavedWindow, next: SavedWindow): number | null {
 /**
  * Whether a reading without an account comes from the same one as `named`. A limit starts with the
  * first use after a reset, so two accounts on one plan do not share the minute it ends. The period
- * before counts too, if it was cut short: a reading from it would otherwise wait for the old reset.
+ * before counts too, if it was cut short, also once its old reset has passed: other limits in the
+ * reading can last longer.
  */
 export function looksSame(unnamed: Reading, named: Reading, now: number): boolean {
   if (unnamed.subscription !== named.subscription || !unnamed.plan || unnamed.plan !== named.plan) return false;
   return unnamed.windows.some(
     (window) =>
-      time(window.resetsAt) > now &&
       window.usedPct > 0 &&
-      named.windows.some((other) => isSamePeriod(window, other) || cutShortAt(window, other) !== null),
+      named.windows.some((other) => (time(window.resetsAt) > now && isSamePeriod(window, other)) || cutShortAt(window, other) !== null),
   );
 }
 
@@ -354,5 +356,5 @@ export function withoutCutShort(reading: Reading, others: readonly Reading[]): R
 }
 
 export const hasOpenWindow = ({ windows }: Account) => windows.some(({ resetsAt }) => resetsAt !== null);
-export const lastSeen = ({ windows, limitReached }: Account) =>
+export const lastSeen = ({ windows, limitReached }: Pick<Account | Reading, "windows" | "limitReached">) =>
   Math.max(0, ...windows.map(({ observedAt }) => time(observedAt)), limitReached ? time(limitReached.at) : 0);

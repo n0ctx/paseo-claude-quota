@@ -204,6 +204,10 @@ test("the Usage view has one ChatGPT card after a period was cut short", () => {
   assert.deepEqual([account?.key, account?.windows[0]?.usedPct, account?.collectedAt, rest.length], [A, 3, at(-5), 0]);
   const session = { kind: "session", provider: "pi", model: "openai-codex/gpt-6-luna", env: {} } as const;
   assert.equal(chatgptSessionAccount(session, [account!], null)?.key, A);
+  // The old reading says less about Pi than numbers it gave since, also when Codex used the first account last.
+  const second = [chatgpt({ key: "b".repeat(64), userKey: "v", windows: [window(40, 9000, -100)] }), chatgpt({ harness: "pi", key: null, userKey: "v", windows: [window(40, 9000, -101)] })];
+  const both = listAccounts("chatgpt", { readings: [old, named, ...second], harnesses: ALL, showEmail: true }, NOW);
+  assert.deepEqual([both.map(({ key }) => key), chatgptSessionAccount(session, both, null)?.key], [[A, "b".repeat(64)], "b".repeat(64)]);
 });
 
 test("a refusal before any numbers is not reported as no data", () => {
