@@ -391,6 +391,7 @@ command = 'say "hi"'
   assert.equal(counts(`notes = """${HTTP}"""`), null, "only text");
   assert.equal(counts(HTTP.replaceAll("\n", "\n# ")), null, "only a comment");
   assert.equal(counts(`notes = '''${"x\n".repeat(300_000)}'''\n${HTTP}`), true, "a long text");
+  assert.equal(counts(`${HTTP}[model_providers."\\U0000006fpenai-http".http_headers]\nAuthorization = "private"`), null, "the same name, written so that it is not recognized");
   for (const broken of ['notes = "', "notes = ", "= 1", "[model_providers.openai-http", "a = [1", "a = {", "a b", "\u0000"]) {
     assert.equal(counts(`${HTTP}\n${broken}`), null, broken);
   }

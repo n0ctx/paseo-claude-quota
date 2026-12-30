@@ -67,7 +67,7 @@ function tokensOf(toml: string): Token[] {
   return tokens;
 }
 
-/** An escape that only TOML has leaves the text as written, quotes included, so it equals nothing. */
+/** An escape that only TOML has leaves the text as written, with its quotes. */
 function unescape(text: string): string {
   try {
     return JSON.parse(text) as string;
@@ -94,6 +94,8 @@ function readToml(toml: string, onSetting: (key: string[], value: unknown) => vo
     do {
       const { kind, value } = peek();
       if (kind !== "text" && kind !== "bare") throw new Error("Not TOML");
+      // It may be another way to write a name that counts.
+      if (value.startsWith('"')) throw new Error("Unknown escape in a name");
       key.push(value);
       next++;
     } while (skip("."));

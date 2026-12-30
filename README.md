@@ -70,7 +70,7 @@ Requires Paseo 0.22.4 or later on macOS or Linux. Windows is supported but untes
 
 ## Paseo's built-in Claude usage
 
-Paseo has a Claude usage source of its own, which this plugin neither uses nor changes. With Usage on, it reads your Claude login, queries Anthropic, and shows its own **Claude** card next to **Claude Quota**. To turn it off by hand, add `--setting-sources=user,project,local` to `agents.providers.claude.command` in Paseo's `config.json`, for example `["claude", "--setting-sources=user,project,local"]`, then run `paseo daemon reload` and reopen your Claude sessions. Claude loads the same settings as before, because Paseo already passes this flag. If an earlier version of this plugin added the flag for you, it stays until you remove it.
+Paseo has a Claude usage source of its own, which this plugin neither uses nor changes. With Usage on, it reads your Claude login, queries Anthropic, and shows its own **Claude** card next to **Claude Quota**. To turn it off by hand, add `--setting-sources=user,project,local` to `agents.providers.claude.command` in Paseo's `config.json`, for example `["claude", "--setting-sources=user,project,local"]`, then run `paseo daemon reload` and reopen your Claude sessions. Claude loads the same settings as before, because Paseo already passes this flag. A provider that extends Claude with a command of its own needs the flag there as well. If the Claude provider is disabled, or you signed in to Claude inside Pi with `/login`, only turning Usage off stops it. If an earlier version of this plugin added the flag for you, it stays until you remove it.
 
 ## What to expect
 

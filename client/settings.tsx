@@ -149,8 +149,8 @@ function TerminalSection({ quota }: { quota: Quota | null }) {
   const shown = (["claude-code", "pi"] as const).filter(
     (harness) => values.harnesses[harness] && (values.terminals[harness] || !installed || installed.has(PROVIDER_IDS[harness])),
   );
-  if (shown.length === 0) return null;
   const readsCodex = values.harnesses.codex && (!installed || installed.has(PROVIDER_IDS.codex));
+  if (shown.length === 0 && !readsCodex) return null;
   return (
     <SettingsSection title={t("settings.terminals")}>
       <SettingsCard>
