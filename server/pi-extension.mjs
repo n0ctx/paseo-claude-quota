@@ -30,7 +30,7 @@ export default function observeQuota(pi) {
     let timer;
     const release = (userKey) => {
       clearTimeout(timer);
-      for (const update of held) save(update, userKey);
+      if (held.length > 0) save(joined(held), userKey);
       held = [];
     };
     const hold = (update) => {
@@ -75,7 +75,16 @@ export default function observeQuota(pi) {
 
 const iso = (seconds) => new Date(seconds * 1000).toISOString();
 
-function toWindows(limit, slots, observedAt = new Date().toISOString()) {
+/** One reply can bring each limit apart. They are saved together, because they are of one account. */
+const joined = (updates) => ({
+  plan: updates.findLast(({ plan }) => plan)?.plan,
+  windows: Object.assign({}, ...updates.map(({ windows }) => windows)),
+  completeAt: updates.findLast(({ completeAt }) => completeAt)?.completeAt ?? null,
+  unreadable: updates.every(({ unreadable }) => unreadable),
+  limitReached: updates.findLast(({ limitReached }) => limitReached)?.limitReached ?? null,
+});
+
+function toWindows(limit, slots, observedAt) {
   const windows = {};
   for (const slot of slots) {
     const { used_percent: used, window_minutes: minutes, reset_at: reset } = slot ?? {};
@@ -90,13 +99,13 @@ function toWindows(limit, slots, observedAt = new Date().toISOString()) {
 const limitId = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 60);
 
 function fromEvent({ plan_type: plan, metered_limit_name, limit_name, rate_limits: limits }) {
-  const update = fromSlots(limitId(metered_limit_name ?? limit_name ?? "codex"), [limits?.primary, limits?.secondary]);
-  if (limits?.limit_reached === true) update.limitReached = { at: new Date().toISOString(), resetsAt: null };
+  const now = new Date().toISOString();
+  const update = fromSlots(limitId(metered_limit_name ?? limit_name ?? "codex"), [limits?.primary, limits?.secondary], now);
+  if (limits?.limit_reached === true) update.limitReached = { at: now, resetsAt: null };
   return { ...update, plan };
 }
 
-function fromSlots(limit, slots) {
-  const now = new Date().toISOString();
+function fromSlots(limit, slots, now) {
   const windows = toWindows(limit, slots, now);
   // A plan's own limits come together, so one that is missing is gone. The time is the one in the
   // windows: a later one would say that these are gone too.
@@ -108,6 +117,7 @@ function fromSlots(limit, slots) {
 
 /** One update for each limit: "x-codex-…" for the plan, "x-codex-mini-…" for one model. */
 function fromHeaders(headers) {
+  const now = new Date().toISOString();
   const names = Object.keys(headers).flatMap((name) => /^x-(codex.*)-primary-used-percent$/i.exec(name)?.[1] ?? []);
   const values = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
   return names.map((name) => {
@@ -120,7 +130,7 @@ function fromHeaders(headers) {
     };
     const slots = [slot("primary"), slot("secondary")];
     // An absent second limit has no headers, so it does not show that the list is complete.
-    return { ...fromSlots(limitId(name), slots), completeAt: null, plan: values["x-codex-plan-type"] };
+    return { ...fromSlots(limitId(name), slots, now), completeAt: null, plan: values["x-codex-plan-type"] };
   });
 }
 
@@ -194,14 +204,37 @@ async function readSaved(file) {
 
 /** A refusal names no user, but it ends when one of that user's limits does. */
 async function refusedFile(directory, { plan, limitReached }) {
-  const end = Date.parse(limitReached.resetsAt ?? "");
+  const found = [];
   for (const name of await readdir(directory).catch(() => [])) {
     if (!/^chatgpt\.pi\.[0-9a-f]{64}\.json$/.test(name)) continue;
     const saved = await readSaved(join(directory, name));
     const limits = saved && (!plan || saved.plan === plan) ? Object.values(saved.windows ?? {}) : [];
-    if (limits.some(({ resetsAt }) => Math.abs(Date.parse(resetsAt) - end) <= 60_000)) return name;
+    if (limits.some(({ resetsAt }) => isSameReset(resetsAt, limitReached.resetsAt))) found.push(name);
   }
-  return null;
+  return found.length === 1 ? found[0] : null;
+}
+
+const isSameReset = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) <= 60_000;
+/** A long reply can report numbers from when it started. */
+const LATE_BY_MS = 30 * 60_000;
+
+/**
+ * Whether a reply can be of the account that `saved` is of. A file can get replies of several, and
+ * their limits must not add up to one account. A limit in use ends at a minute of its own. One that
+ * ends at another time is of another account, unless the old period was over when this one began.
+ */
+function canBeSame(saved, windows) {
+  const limits = Object.keys(windows);
+  const both = limits.filter((id) => saved[id]).map((id) => ({ before: saved[id], after: windows[id], minutes: Number(id.split(":")[1]) }));
+  if (both.some(({ before, after }) => before.usedPct > 0 && after.usedPct > 0 && isSameReset(before.resetsAt, after.resetsAt))) return true;
+  // The limits of the whole plan come together, so two replies about it have one in common.
+  const isOnPlan = (id) => id.startsWith("codex:");
+  if (limits.some(isOnPlan) && Object.keys(saved).some(isOnPlan) && !limits.some((id) => isOnPlan(id) && saved[id])) return false;
+  return !both.some(({ before, after, minutes }) => {
+    if (isSameReset(before.resetsAt, after.resetsAt)) return false;
+    const isOpen = before.usedPct > 0 && Date.parse(before.resetsAt) > Date.now();
+    return isOpen || Date.parse(after.resetsAt) - minutes * 60_000 < Date.parse(before.observedAt) - LATE_BY_MS;
+  });
 }
 
 async function store(dataDir, update, userKey) {
@@ -212,7 +245,8 @@ async function store(dataDir, update, userKey) {
   const file = join(directory, refused ?? `chatgpt.pi.${userKey ?? "unknown"}.json`);
   const previous = await readSaved(file);
   // Another plan means another account, or new limits. Either way the old numbers say nothing.
-  const known = previous && !(plan && previous.plan && plan !== previous.plan) ? previous : null;
+  const isOther = previous && ((plan && previous.plan && plan !== previous.plan) || !canBeSame(previous.windows ?? {}, windows));
+  const known = isOther ? null : previous;
   const next = {
     version: 1,
     label: "",

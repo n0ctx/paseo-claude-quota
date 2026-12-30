@@ -314,7 +314,7 @@ test("a limit on one model outlives a cut period only as far as that is known", 
   const seen = (named: SavedWindow[], ...old: SavedWindow[]) => shape(host(codex({ windows: named }), pi({ windows: old })));
   const [plan, before] = [early(3, -50), week(12, -DAY, 2000)];
   assert.deepEqual(seen([plan], before, mini(week(80, -DAY, 5000))), [["chatgpt:X", [3], ["codex"]]], "from before, so it may be over");
-  assert.deepEqual(seen([plan], before, mini(week(4, -5, 9000))), [["chatgpt:X", [3, 4], ["codex", "pi"]]], "from after");
+  assert.deepEqual(seen([plan], before, mini(week(4, -5, 9000))), [["chatgpt:X", [3], ["codex"]], ["chatgpt:pi:0", [4], ["pi"]]], "from another reply, so it can be another account's");
   assert.deepEqual(seen([plan, mini(week(70, -2 * DAY, 5000))], before, mini(week(80, -DAY, 5000))), [["chatgpt:X", [3, 80], ["codex", "pi"]]], "still in the same period");
   // Only the limit on the model was cut short.
   assert.deepEqual(seen([week(20, -2 * DAY), mini(plan)], week(30, -DAY), mini(week(12, -40, 2000))), [["chatgpt:X", [30, 3], ["codex", "pi"]]]);

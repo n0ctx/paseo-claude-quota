@@ -306,64 +306,78 @@ const isSamePeriod = (window: SavedWindow, other: SavedWindow) =>
   other.id === window.id && other.usedPct > 0 && sameReset(other.resetsAt, window.resetsAt);
 
 /**
- * Until when numbers from the period of `window` could still come in, if the vendor cut that period
- * short to start the one of `next`. Null if it did not, or if `window` was seen in it even later,
- * which only another account can be.
+ * Whether the vendor cut the period of `window` short to start the one of `next`. Not if `window` was
+ * seen long after that, which only another account can be.
  */
-function cutShortAt(window: SavedWindow, next: SavedWindow): number | null {
+function wasCutShort(window: SavedWindow, next: SavedWindow): boolean {
   const start = resetEarlyAt(next);
-  if (start === null || !next.replaced || !isSamePeriod(window, { ...next, ...next.replaced })) return null;
-  const end = time(start) + LATE_BY_MS;
-  return time(window.observedAt) <= end ? end : null;
+  if (start === null || !next.replaced || !isSamePeriod(window, { ...next, ...next.replaced })) return false;
+  return time(window.observedAt) <= time(start) + LATE_BY_MS;
 }
 
 /**
- * Whether a reading without an account comes from the same one as `named`. A limit starts with the
+ * One reading for each reply that `reading` was put together from. Without an account, only what
+ * came in one reply, so at the same time, is certain to belong together: someone may have switched
+ * accounts in between.
+ */
+export function splitReplies(reading: Reading): Reading[] {
+  const { windows, completeAt, limitReached } = reading;
+  const replies: Reading[] = [];
+  const isFrom = (reply: Reading, at: string) => reply.windows.some(({ observedAt }) => observedAt === at);
+  const add = (part: Partial<Reading>) => replies.push({ ...reading, windows: [], completeAt: null, limitReached: null, ...part });
+  for (const window of windows) {
+    const reply = replies.find((each) => isFrom(each, window.observedAt));
+    if (reply) reply.windows.push(window);
+    else add({ windows: [window] });
+  }
+  if (completeAt) {
+    const reply = replies.find((each) => isFrom(each, completeAt));
+    if (reply) reply.completeAt = completeAt;
+    else add({ completeAt });
+  }
+  if (limitReached) {
+    const { at, resetsAt } = limitReached;
+    const ends = (window: SavedWindow) => resetsAt !== null && window.usedPct > 0 && sameReset(window.resetsAt, resetsAt);
+    // A refusal comes without numbers, but it ends when one of that account's limits does.
+    const reply = replies.find((each) => isFrom(each, at)) ?? replies.find((each) => each.windows.some(ends));
+    if (reply) reply.limitReached = limitReached;
+    else add({ limitReached });
+  }
+  return replies.length > 0 ? replies : [reading];
+}
+
+/**
+ * Whether a reply without an account comes from the same one as `named`. A limit starts with the
  * first use after a reset, so two accounts on one plan do not share the minute it ends. The period
  * before counts too, if it was cut short, also once its old reset has passed: other limits in the
- * reading can last longer. It has to be from the last reply about the whole plan, because a limit
- * on one model stays in the reading when someone switches accounts.
+ * reply can last longer.
  */
 export function looksSame(unnamed: Reading, named: Reading, now: number): boolean {
   if (unnamed.subscription !== named.subscription || !unnamed.plan || unnamed.plan !== named.plan) return false;
-  const lastReply = Math.max(0, ...unnamed.windows.filter(({ scope }) => scope === null).map(({ observedAt }) => time(observedAt)));
   return unnamed.windows.some(
     (window) =>
       window.usedPct > 0 &&
-      named.windows.some(
-        (other) =>
-          (time(window.resetsAt) > now && isSamePeriod(window, other)) ||
-          (time(window.observedAt) >= lastReply && cutShortAt(window, other) !== null),
-      ),
+      named.windows.some((other) => (time(window.resetsAt) > now && isSamePeriod(window, other)) || wasCutShort(window, other)),
   );
 }
 
 /**
- * What `reading` still says about its account, given the other readings of that account. A limit whose
- * period was cut short is over. With one of the whole plan, so is all else from before that time,
- * unless the account is still in the same period. A refusal comes at once, so one from after the
- * reset counts if it names another reset.
+ * What a reply still says about its account, given the other readings of that account. A limit whose
+ * period was cut short is over. With one of the whole plan, so is all else in the reply, unless the
+ * account is still in the same period.
  */
-export function withoutCutShort(reading: Reading, others: readonly Reading[]): Reading {
+export function withoutCutShort(reply: Reading, others: readonly Reading[]): Reading {
   const known = others.flatMap(({ windows }) => windows);
-  const cuts = reading.windows.flatMap((window) => {
-    const ends = known.flatMap((next) => cutShortAt(window, next) ?? []);
-    return ends.length > 0 ? [{ window, end: Math.max(...ends) }] : [];
-  });
-  const planEnd = Math.max(-Infinity, ...cuts.filter(({ window }) => window.scope === null).map(({ end }) => end));
-  const isLater = (at: string) => time(at) > planEnd;
-  const isOver = ({ at, resetsAt }: NonNullable<Reading["limitReached"]>) =>
-    !isLater(at) &&
-    (time(at) <= planEnd - LATE_BY_MS || resetsAt === null || cuts.some(({ window }) => sameReset(window.resetsAt, resetsAt)));
+  const over = reply.windows.filter((window) => known.some((next) => wasCutShort(window, next)));
+  if (over.length === 0) return reply;
+  const isAllOver = over.some(({ scope }) => scope === null);
+  const { completeAt, limitReached } = reply;
+  const isRefusalOver = isAllOver || over.some(({ resetsAt }) => limitReached?.resetsAt && sameReset(resetsAt, limitReached.resetsAt));
   return {
-    ...reading,
-    windows: reading.windows.filter(
-      (window) =>
-        !cuts.some((cut) => cut.window === window) &&
-        (isLater(window.observedAt) || known.some((other) => isSamePeriod(window, other))),
-    ),
-    completeAt: reading.completeAt && isLater(reading.completeAt) ? reading.completeAt : null,
-    limitReached: reading.limitReached && !isOver(reading.limitReached) ? reading.limitReached : null,
+    ...reply,
+    windows: reply.windows.filter((window) => !over.includes(window) && (!isAllOver || known.some((other) => isSamePeriod(window, other)))),
+    completeAt: isAllOver ? null : completeAt,
+    limitReached: isRefusalOver ? null : limitReached,
   };
 }
 

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { PI_EXTENSION_SOURCE } from "../server/pi-extension-source.ts";
 import { readSavedReadings } from "../server/store.ts";
+import type { Reading } from "../shared/quota.ts";
+import { viewQuota } from "../shared/view.ts";
 
 const SOURCE = path.join(import.meta.dirname, "../server/pi-extension.mjs");
 const RESET = Math.floor(Date.now() / 1000) + 86_400;
@@ -18,15 +20,27 @@ async function load() {
   const handlers = new Map<string, (event: unknown, context?: unknown) => unknown>();
   const { default: extension } = await import(file);
   extension({ on: (name: string, handler: () => void) => handlers.set(name, handler) });
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
   const send = (event: object, provider = "openai-codex") =>
     assert.equal(handlers.get("provider_stream_event")!({ data: event, provider }), undefined, "Pi must not wait");
+  /** The extension saves in order, so all from before is saved once a reply of one more user is. */
+  const settle = async () => {
+    const last = path.join(data, "accounts", `chatgpt.pi.${createHash("sha256").update("last").digest("hex")}.json`);
+    send(limits(1, {}, { reset_at: RESET - 5000 }));
+    send({ type: "response.created", response: { safety_identifier: "last" } });
+    const giveUpAt = Date.now() + 20_000;
+    while (!existsSync(last)) {
+      assert.ok(Date.now() < giveUpAt, "nothing was saved");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    rmSync(last);
+  };
   /** The event, then the end of its reply, which names the user if there is one. */
   const stream = async (event: object, provider = "openai-codex", user?: string) => {
     send(event, provider);
     send({ type: "response.completed", response: { safety_identifier: user } }, provider);
     await settle();
   };
+  /** Over HTTP. A reply that fails has headers too, but no stream that names the user. */
   const respond = async (headers: Record<string, string>, provider = "openai-codex") => {
     assert.equal(handlers.get("after_provider_response")!({ status: 200, headers }, { model: { provider } }), undefined);
     send({ type: "response.completed", response: {} }, provider);
@@ -102,6 +116,95 @@ test("a refusal goes to the user whose limit ends then", async () => {
   assert.equal((await readSavedReadings(pi.data)).length, 2);
 });
 
+test("a refusal that fits two users goes to neither", async () => {
+  const pi = await load();
+  await pi.stream(limits(99), "openai-codex", "user-1");
+  await pi.stream(limits(98), "openai-codex", "user-2");
+  await pi.stream({ type: "error", error: { type: "usage_limit_reached", plan_type: "prolite", resets_at: RESET } });
+  assert.deepEqual((await readSavedReadings(pi.data)).filter((r) => r.limitReached).map((r) => r.userKey), [undefined]);
+});
+
+const HOUR = 3600;
+/** The headers of one limit. `hours` is when it resets. */
+const header = (name: string, used: number, hours: number) =>
+  ({ "x-codex-plan-type": "prolite", [`x-${name}-primary-used-percent`]: `${used}`, [`x-${name}-primary-window-minutes`]: "10080", [`x-${name}-primary-reset-at`]: `${RESET + hours * HOUR}` });
+const mini = (used: number, hours = 9) => limits(used, { limit_name: "codex_mini" }, { reset_at: RESET + hours * HOUR });
+const plan = (used: number, hours = 0) => limits(used, {}, { reset_at: RESET + hours * HOUR });
+/** Codex on an account that uses `usedPct` of the week that resets then. */
+const codex = (key: string, usedPct: number, hours: number): Reading => ({
+  subscription: "chatgpt", harness: "codex", key, userKey: createHash("sha256").update(key).digest("hex"), label: "", plan: "ChatGPT Pro Lite", completeAt: null, limitReached: null, formatChanged: false, signedIn: false,
+  windows: [{ id: "codex:10080", durationSeconds: 604_800, scope: null, usedPct, resetsAt: new Date((RESET + hours * HOUR) * 1000).toISOString(), observedAt: new Date(Date.now() - 60_000).toISOString(), replaced: null }],
+});
+/** What each account shows, with what Pi saved. */
+async function cards(data: string, ...known: Reading[]) {
+  const own = { readings: [...known, ...(await readSavedReadings(data))], harnesses: { "claude-code": true, codex: true, pi: true }, showEmail: true };
+  const accounts = viewQuota(own, [own], Date.now())[0]?.accounts ?? [];
+  return Object.fromEntries(accounts.map(({ id, windows, limitReached }) => [id.slice("chatgpt:".length), [...windows.map((w) => w.usedPct), ...(limitReached ? ["refused"] : [])]]));
+}
+
+test("a limit of one account never shows on the account Pi switched to", async () => {
+  for (const known of [[codex("X", 3, 40), codex("Y", 54, 0)], [codex("X", 3, 40)], [codex("Y", 54, 0)], []]) {
+    const pi = await load();
+    await pi.respond({ ...header("codex", 3, 40), ...header("codex-mini", 80, 30) });
+    await pi.respond(header("codex", 55, 0));
+    const shown = await cards(pi.data, ...known);
+    assert.deepEqual(shown[known.some(({ key }) => key === "Y") ? "Y" : "pi:0"], [55], `${known.length}`);
+    assert.doesNotMatch(JSON.stringify(shown), /80/, "it comes back with the next reply on that account");
+  }
+  // Over WebSocket each limit can come alone, so nothing says whose this one is.
+  const pi = await load();
+  await pi.stream(mini(80));
+  await pi.stream(plan(55));
+  assert.deepEqual(await cards(pi.data, codex("X", 3, 40), codex("Y", 54, 0)), { X: [3], Y: [55], "pi:0": [80] });
+  await pi.stream(mini(20, 30));
+  assert.deepEqual(await cards(pi.data, codex("X", 3, 40), codex("Y", 54, 0)), { X: [3], Y: [54], "pi:0": [20] });
+});
+
+test("a refusal of one account never shows on the account Pi switched to", async () => {
+  const refusal = (hours: number) => ({ type: "error", error: { type: "usage_limit_reached", plan_type: "prolite", resets_at: RESET + hours * HOUR } });
+  const pi = await load();
+  await pi.stream(plan(55));
+  await pi.stream(refusal(40));
+  assert.deepEqual(await cards(pi.data, codex("Y", 54, 0)), { Y: [55], "pi:0": ["refused"] });
+  await pi.stream(refusal(0));
+  assert.deepEqual(await cards(pi.data, codex("Y", 54, 0)), { Y: [55, "refused"] });
+});
+
+test("one account keeps its limits, however they come", async () => {
+  const both = { ...header("codex", 12, 0), ...header("codex-mini", 80, 9) };
+  // In one reply, over HTTP. The second reply has fewer, and the first limit is still certain.
+  const http = await load();
+  await http.respond(both);
+  assert.deepEqual([await cards(http.data), await cards(http.data, codex("X", 11, 0))], [{ "pi:0": [12, 80] }, { X: [12, 80] }]);
+  // Each in a reply of its own, in any order, with and without a user.
+  for (const user of [undefined, "X"]) {
+    for (const replies of [[plan(12), mini(80)], [mini(80), plan(12)], [plan(10), mini(80), plan(12)], [mini(70), plan(12), mini(80)]]) {
+      const pi = await load();
+      for (const reply of replies) await pi.stream(reply, "openai-codex", user);
+      assert.deepEqual(Object.values(await cards(pi.data)), [[12, 80]]);
+      const known = await cards(pi.data, codex("X", 11, 0));
+      assert.deepEqual(known, user ? { X: [12, 80] } : { X: [12], "pi:0": [80] }, "never lost");
+    }
+  }
+});
+
+test("one account keeps its model limit when its week ends, and not when the week ends early", async () => {
+  const saved = (data: string, usedPct: number, hours: number) => {
+    const file = path.join(data, "accounts", "chatgpt.pi.unknown.json");
+    const text = JSON.parse(readFileSync(file, "utf8"));
+    text.windows["codex:10080"] = { usedPct, resetsAt: new Date(Date.now() + hours * HOUR * 1000).toISOString(), observedAt: new Date(Date.now() - 2 * HOUR * 1000).toISOString() };
+    writeFileSync(file, JSON.stringify(text));
+  };
+  const week = (used: number) => limits(used, {}, { reset_at: Math.floor(Date.now() / 1000) + 168 * HOUR });
+  for (const [usedPct, hours, expected] of [[90, -1, [1, 80]], [0, 166, [1, 80]], [90, 20, [1]]] as const) {
+    const pi = await load();
+    await pi.stream(mini(80));
+    saved(pi.data, usedPct, hours);
+    await pi.stream(week(1));
+    assert.deepEqual(await cards(pi.data), { "pi:0": expected });
+  }
+});
+
 test("reads every limit in the headers", async () => {
   const pi = await load();
   const family = (name: string, used: string) => ({ [`x-${name}-primary-used-percent`]: used, [`x-${name}-primary-window-minutes`]: "10080", [`x-${name}-primary-reset-at`]: String(RESET) });
@@ -142,7 +245,10 @@ test("stops when Pi is turned off, and replaces a damaged file", async () => {
   const pi = await load();
   await pi.stream(limits(7));
   writeFileSync(path.join(pi.data, "off-pi"), "");
-  await pi.stream(limits(9));
+  pi.send(limits(9));
+  pi.send({ type: "response.completed", response: {} });
+  // Nothing shows when it is done, because it saves nothing.
+  await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal((await pi.reading())?.windows[0]?.usedPct, 7);
   const other = await load();
   await other.stream(limits(7));

@@ -4,6 +4,7 @@ import {
   isShort,
   lastSeen,
   looksSame,
+  splitReplies,
   SUBSCRIPTIONS,
   type Account,
   type Harness,
@@ -121,6 +122,7 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
   const entries = hosts.flatMap((host, index) =>
     host.readings
       .filter((reading) => reading.subscription === subscription && own.harnesses[reading.harness])
+      .flatMap((reading) => (reading.key ? [reading] : splitReplies(reading)))
       .map((reading) => ({ host, index, reading })),
   );
   const identified = entries.map(({ reading }) => reading).filter(({ key, userKey }) => key ?? userKey);
@@ -151,6 +153,8 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
 }
 
 const newestFirst = (a: Group, b: Group) => lastSeen(b.account) - lastSeen(a.account);
+/** Nothing but limits on one model, from a reply that did not say whose they are. */
+const isLeftover = ({ account }: Group) => !canPin(account) && account.windows.length > 0 && account.windows.every(({ scope }) => scope !== null);
 type Found = Omit<Section, "subscription" | "pinned">;
 
 /** For a harness that says who is signed in: that account, then others with an open window. */
@@ -169,7 +173,7 @@ function signedInSection(groups: Group[]): Found {
 
 /** For harnesses that do not: the account used last, on this host if it has any. */
 function newestSection(groups: Group[]): Found {
-  const known = groups.filter(({ account }) => hasData(account)).sort(newestFirst);
+  const known = groups.filter(({ account }) => hasData(account)).sort((a, b) => Number(isLeftover(a)) - Number(isLeftover(b)) || newestFirst(a, b));
   const own = known.filter((group) => group.own);
   const isOpen = ({ account }: Group) => hasOpenWindow(account) || account.limitReached !== null;
   // What this host knew before a reset says less than what another host knows now.
