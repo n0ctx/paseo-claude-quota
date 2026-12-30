@@ -57,29 +57,44 @@ export class QuotaAlerts {
     const open = Object.fromEntries(Object.entries(saved).filter(([, { resetsAt }]) => Date.parse(resetsAt) > now));
     for (const { accounts } of viewQuota(host, [host], now)) {
       for (const account of accounts) {
-        const news = account.windows.flatMap((window) => findNews(account, window, open, staleAfterMs, now));
-        // Sent without a key: Paseo drops a second one within a minute, and 95% can follow 80% that fast.
-        // One notification for each account, about the limit that is closest to its end.
-        const [worst] = news.sort((a, b) => (b.window.usedPct ?? 0) - (a.window.usedPct ?? 0));
-        if (!worst) continue;
         const label = accounts.length > 1 ? account.label : "";
-        const { status } = await this.send(compose(account, worst.window, label, staleAfterMs, now, language));
-        // Not shown, so the next reading may say it.
-        if (status === "suppressed" || status === "rate_limited") continue;
-        for (const { id, said } of news) open[id] = said;
+        for (const { id, window, said } of account.windows.flatMap((window) => findNews(account, window, open, staleAfterMs, now))) {
+          try {
+            // Without a key: Paseo drops a second one within a minute, and 95% can follow 80% that fast.
+            const { status } = await this.send(compose(account, window, label, staleAfterMs, now, language));
+            // Not shown, so the next reading may say it.
+            if (status === "suppressed" || status === "rate_limited") continue;
+          } catch (error) {
+            console.error("Could not send a quota alert", error);
+            continue;
+          }
+          open[id] = said;
+          this.save(open);
+        }
       }
     }
-    if (JSON.stringify(open) === JSON.stringify(saved)) return;
+  }
+
+  private save(open: Record<string, Said>): void {
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
     writeFileSync(this.file, JSON.stringify(open), { mode: 0o600 });
   }
+}
+
+/** An account can first be known by its user, or by nothing. Two accounts do not share a reset, so that tells it is the same. */
+function saidBefore(account: Account, window: QuotaWindow, resetsAt: string, known: Record<string, Said>): Said {
+  const same = Object.entries(known).filter(
+    ([id, said]) => id.startsWith(`${account.subscription}:`) && id.endsWith(`/${window.id}`) && sameReset(said.resetsAt, resetsAt),
+  );
+  const exact = same.find(([id]) => id === `${account.id}/${window.id}`);
+  return (exact ?? same[0])?.[1] ?? { resetsAt, level: 0, short: false };
 }
 
 function findNews(account: Account, window: QuotaWindow, known: Record<string, Said>, staleAfterMs: number, now: number): Finding[] {
   const { usedPct, resetsAt, observedAt, durationSeconds } = window;
   if (usedPct === null || resetsAt === null || now - Date.parse(observedAt) > NEWS_FOR_MS) return [];
   const id = `${account.id}/${window.id}`;
-  const before = known[id] && sameReset(known[id].resetsAt, resetsAt) ? known[id] : { level: 0, short: false };
+  const before = saidBefore(account, window, resetsAt, known);
   const level = LEVELS.findLast((level) => usedPct >= level) ?? 0;
   const long = durationSeconds !== null && durationSeconds >= FORECAST_ALERT_FROM_S;
   const short = level > 0 || (long && forecast(window, now, staleAfterMs)?.verdict === "short");

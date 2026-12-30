@@ -81,10 +81,35 @@ test("both languages are complete sentences", async () => {
   }
 });
 
-test("two limits at once are one notification, about the fuller one", async () => {
+test("a fuller limit does not swallow what there is to say about another", async () => {
   const { check } = start();
-  assert.deepEqual(await check(host(reading(81, 97))), ["Claude · 5-hour: 97% used"]);
+  assert.deepEqual(await check(host(reading(81, 97))), ["Claude · 5-hour: 97% used", "Claude · Weekly: 81% used"]);
   assert.deepEqual(await check(host(reading(82, 97))), []);
+  const early = start();
+  assert.deepEqual(await early.check(host(reading(60, 80, { weekReset: NOW + 4 * DAY }))), ["Claude · 5-hour: 80% used", "Claude · Weekly may run out early"]);
+});
+
+test("an account that gets its name later is not news", async () => {
+  const { check } = start();
+  const chatgpt = (change: Partial<Reading>): Reading => ({ ...reading(85), subscription: "chatgpt", harness: "pi", key: null, plan: "ChatGPT Pro", ...change });
+  assert.deepEqual(await check(host(chatgpt({}))), ["ChatGPT · Weekly: 85% used"]);
+  assert.deepEqual(await check(host(chatgpt({ userKey: "u" }))), []);
+  assert.deepEqual(await check(host(chatgpt({ harness: "codex", key: "k", userKey: "u" }))), []);
+});
+
+test("one that fails is tried again, and the others are not repeated", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "alerts-"));
+  const titles: string[] = [];
+  let broken = true;
+  const alerts = new QuotaAlerts(dir, async ({ title }) => {
+    if (broken && title.includes("Weekly")) throw new Error("gone");
+    titles.push(title);
+    return { status: "sent", notificationId: "n" };
+  });
+  await alerts.check(host(reading(81, 97)), HOUR, "en", NOW);
+  broken = false;
+  await alerts.check(host(reading(81, 97)), HOUR, "en", NOW);
+  assert.deepEqual(titles, ["Claude · 5-hour: 97% used", "Claude · Weekly: 81% used"]);
 });
 
 test("old numbers are not news, and one that was not shown is said later", async () => {
