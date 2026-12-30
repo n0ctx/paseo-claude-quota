@@ -1,11 +1,12 @@
 import path from "node:path";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { QuotaAlerts } from "./server/alerts.ts";
 import { providerCommands, readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
-import { CollectorHealth, harnessOf } from "./server/health.ts";
-import { homeDir } from "./server/home.ts";
+import { CollectorHealth } from "./server/health.ts";
+import { paseoHomeOf } from "./server/home.ts";
 import { collectorLaunch, piCollector } from "./server/launch.ts";
+import { isOwnProvider, sessionProvider } from "./server/providers.ts";
 import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
 import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readHostId, readLanguage, saveLanguage } from "./server/store.ts";
 import { applyTerminal, type TerminalHarness, type TerminalState } from "./server/terminals.ts";
@@ -18,7 +19,7 @@ import type { HostReadings } from "./shared/view.ts";
 
 export default function contribute(server: PluginServerContext) {
   const { env } = process;
-  const paseoHome = env.PASEO_HOME || path.join(homeDir(env), ".paseo");
+  const paseoHome = paseoHomeOf(env);
   const dataDir = path.join(paseoHome, "plugin-data", "claude-quota");
   const settings = server.registerSettings(displaySettings);
   /** Null when the saved choices cannot be read. Never throws: sessions wait for this when they open. */
@@ -42,6 +43,7 @@ export default function contribute(server: PluginServerContext) {
   const terminals: Partial<Record<TerminalHarness, TerminalState>> = {};
   let stopped = false;
   let stopCodex: (() => void) | undefined;
+  let watchedHomes = "";
   const rechecks = new Set<() => void>();
   /** Starts or stops collecting to match the settings. One at a time, so the last choice wins. */
   let applying = Promise.resolve();
@@ -53,7 +55,10 @@ export default function contribute(server: PluginServerContext) {
         // Unknown choices change nothing, so a harness that is off stays off.
         if (!saved || stopped) return;
         if (saved.harnesses.codex) {
-          stopCodex ??= watchCodex(codex, homes);
+          // An account added since then has a folder of its own.
+          if (homes.join("\n") !== watchedHomes) stopCodex?.();
+          if (homes.join("\n") !== watchedHomes || !stopCodex) stopCodex = watchCodex(codex, homes);
+          watchedHomes = homes.join("\n");
         } else {
           stopCodex?.();
           stopCodex = undefined;
@@ -80,28 +85,50 @@ export default function contribute(server: PluginServerContext) {
   const unsubscribeSettings = settings.subscribe(applyHarnesses);
   void pruneReadings(dataDir).catch((error) => console.error("Could not prune old quota files", error));
 
-  server.addHook("agent.open.before", async ({ request }) => {
+  const configFor = async (provider: string) => (isOwnProvider(provider) ? null : readPaseoConfig(paseoHome));
+  /** Providers added by the user that Paseo can start with a wrap. It refuses to open a session on any other. */
+  const wrappable = new Set<string>();
+  const canWrap = async (id: string, paseo: PluginHookContext["paseo"]) => {
+    if (wrappable.has(id)) return true;
+    const answer = await Promise.race([
+      paseo.providers.snapshot().catch(() => null),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000).unref()),
+    ]);
+    if (!answer?.entries.some((entry) => entry.provider === id && entry.launchWrap)) return false;
+    wrappable.add(id);
+    return true;
+  };
+
+  server.addHook("agent.open.before", async ({ request: opened }, { paseo }) => {
+    const provider = sessionProvider(await configFor(opened.provider), opened.provider, paseoHome);
+    if (!provider) return;
+    if (provider.custom && provider.harness === "codex") applyHarnesses();
+    if (provider.custom && provider.harness !== "codex" && process.platform !== "win32" && !(await canWrap(opened.provider, paseo))) return;
+    const request = { ...opened, provider: provider.base };
     // What is installed for terminals loads in Paseo's sessions as well.
     const installed = request.provider === "pi" ? terminals.pi : request.provider === "claude" ? terminals["claude-code"] : undefined;
-    const sameFolder = (request.env.CLAUDE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR) === env.CLAUDE_CONFIG_DIR;
+    const sameFolder = !provider.folder && (request.env.CLAUDE_CONFIG_DIR ?? env.CLAUDE_CONFIG_DIR) === env.CLAUDE_CONFIG_DIR;
     // Claude Code runs only one of two mods with the same name, and lists the other as an error.
     const loads = process.platform === "win32" && request.provider === "claude" && installed === "on" && sameFolder;
     const failed = (harness: Harness) => health.set(harness, "failed");
     const change = loads ? undefined : collectorLaunch(request, dataDir, (await readDisplay()).harnesses, failed);
-    const harness = harnessOf(request.provider);
-    if (harness && request.purpose === "interactive") health.opened(harness, request.agentId, change !== undefined || installed === "on");
-    return change && { ...request, ...change };
+    if (request.purpose === "interactive") {
+      health.opened(provider.harness, request.agentId, change !== undefined || (installed === "on" && !provider.folder));
+    }
+    return change && { ...opened, ...change };
   });
   server.addHook("agent.close.after", async ({ agent }) => health.closed(agent.id));
   server.addHook("agent.turn.before", async ({ agent }) => health.turnStarted(agent.id));
   server.addHook("agent.turn.after", async ({ agent, outcome }, { paseo }) => {
-    const harness = harnessOf(agent.provider);
-    if (!harness || outcome.kind !== "completed") return;
+    if (outcome.kind !== "completed") return;
     try {
+      const provider = sessionProvider(await configFor(agent.provider), agent.provider, paseoHome);
+      if (!provider) return;
+      const { harness, base } = provider;
       if (!(await readDisplay()).harnesses[harness]) return;
       // Pi can run on any provider. Only the ones it reaches with a ChatGPT login report quota.
-      const model = agent.provider === "pi" ? (await paseo.agents.ref(agent.id).refresh())?.agent.model : null;
-      if (agent.provider === "pi" && !/^openai(?:-codex)?\//.test(model ?? "")) return;
+      const model = base === "pi" ? (await paseo.agents.ref(agent.id).refresh())?.agent.model : null;
+      if (base === "pi" && !/^openai(?:-codex)?\//.test(model ?? "")) return;
       await health.turnFinished(harness, agent.id);
     } catch (error) {
       console.error("Could not check whether quota was collected", (error as Error).name);

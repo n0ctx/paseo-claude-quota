@@ -4,10 +4,6 @@ import type { Health } from "../shared/snapshot.ts";
 /** Collectors save within moments, and Codex files are read every three seconds. */
 const SETTLE_MS = 6000;
 
-/** The harness behind each of Paseo's providers. */
-export const harnessOf = (provider: string): Harness | undefined =>
-  new Map<string, Harness>([["claude", "claude-code"], ["codex", "codex"], ["pi", "pi"]]).get(provider);
-
 /**
  * Whether collecting works, judged by what finished replies brought. What this process remembers is
  * not enough: a session opened before a restart of the plugin can still have its collector.

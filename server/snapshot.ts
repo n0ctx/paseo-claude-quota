@@ -3,7 +3,8 @@ import { HARNESSES, type Harness, type Reading } from "../shared/quota.ts";
 import type { Health, Snapshot } from "../shared/snapshot.ts";
 import { builtInState, readPaseoConfig, readSignedInAccount, type PaseoConfig } from "./claude.ts";
 import type { CodexQuota } from "./codex.ts";
-import { homeDir } from "./home.ts";
+import { homeDir, paseoHomeOf } from "./home.ts";
+import { accountFolder } from "./providers.ts";
 import { readSavedReadings } from "./store.ts";
 import type { TerminalHarness, TerminalState } from "./terminals.ts";
 
@@ -62,9 +63,9 @@ export const claudeEnv = (config: PaseoConfig | null, env: Env): Env => ({ ...en
 /** Every Codex home that Paseo's Codex providers use. */
 export function codexHomes(config: PaseoConfig | null, env: Env, platform = process.platform): string[] {
   const base = env.CODEX_HOME || path.join(homeDir(env, platform), ".codex");
-  const own = Object.entries(config?.agents?.providers ?? {}).flatMap(([id, provider]) =>
-    (id === "codex" || provider.extends === "codex") && provider.env?.CODEX_HOME ? [provider.env.CODEX_HOME] : [],
-  );
+  const own = Object.entries(config?.agents?.providers ?? {})
+    .filter(([id, provider]) => id === "codex" || provider.extends === "codex")
+    .flatMap(([id, provider]) => accountFolder(id, provider, paseoHomeOf(env, platform)) ?? []);
   const resolved = [base, ...own].map((directory) => path.resolve(directory));
   // Windows does not tell cases apart, and the same folder read twice would count twice.
   return [...new Set(platform === "win32" ? resolved.map((directory) => directory.toLowerCase()) : resolved)];

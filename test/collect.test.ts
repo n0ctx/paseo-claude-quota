@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { CollectorHealth } from "../server/health.ts";
 import { homeDir } from "../server/home.ts";
 import { collectorLaunch, piCollector } from "../server/launch.ts";
+import { accountFolder } from "../server/providers.ts";
 import { codexHomes } from "../server/snapshot.ts";
 import { applyTerminal, type TerminalHarness } from "../server/terminals.ts";
 
@@ -177,4 +178,15 @@ test("on Windows the profile folder is home, and case does not make a second one
   const config = { agents: { providers: { codex: { env: { CODEX_HOME: "/users/x/.CODEX" } } } } };
   assert.deepEqual(codexHomes(config, env, "win32"), ["/users/x/.codex"]);
   assert.equal(codexHomes(config, env, "linux").length, 2);
+});
+
+test("finds the folder of an extra account as Paseo does", () => {
+  const folder = (id: string, provider: object) => accountFolder(id, provider, "/p");
+  const managed = { mode: "managed" };
+  assert.equal(folder("work", { extends: "claude", instanceSettings: { configDir: managed } }), path.join("/p", "providers", "work"));
+  assert.equal(folder("work", { extends: "codex", instanceSettings: { codexHome: { mode: "custom", path: "~/c" } } }), path.join(homedir(), "c"));
+  assert.equal(folder("work", { extends: "codex", env: { CODEX_HOME: "/e" }, instanceSettings: { codexHome: managed } }), "/e");
+  for (const instanceSettings of [undefined, {}, { codexHome: null }, { codexHome: "x" }, { codexHome: { mode: "custom" } }]) {
+    assert.equal(folder("work", { extends: "codex", instanceSettings }), undefined);
+  }
 });

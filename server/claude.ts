@@ -18,8 +18,10 @@ const providerSchema = z.object({
   enabled: z.boolean().optional(),
   command: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()).optional(),
+  /** The choices for an extra account, since Paseo 0.23. */
+  instanceSettings: z.record(z.string(), z.unknown()).optional(),
 });
-type Provider = z.infer<typeof providerSchema>;
+export type Provider = z.infer<typeof providerSchema>;
 const paseoConfigSchema = z.object({
   daemon: z.object({ usage: z.object({ enabled: z.boolean().optional() }).optional() }).optional(),
   agents: z.object({ providers: z.record(z.string(), providerSchema).optional() }).optional(),

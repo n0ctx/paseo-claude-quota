@@ -7,7 +7,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server.ts";
 import { defaultDisplay, type Display } from "../shared/settings.ts";
 
-type Hook = (event: { request: object }) => Promise<{ wrap?: unknown } | undefined>;
+type Hook = (event: { request: object }, context: object) => Promise<{ wrap?: unknown; provider?: string } | undefined>;
 type State = { status: "ready"; values: Display } | { status: "invalid" };
 const ready = (harnesses: Partial<Display["harnesses"]> = {}) => ({
   status: "ready" as const,
@@ -63,7 +63,11 @@ async function start(t: TestContext, first: State | Error) {
     dataDir,
     session,
     stop,
-    open: (provider: string) => hooks.get("agent.open.before")!({ request: { provider, purpose: "interactive", agentId: "a", env: {} } }),
+    open: (provider: string, entries: object[] | Error = []) =>
+      hooks.get("agent.open.before")!(
+        { request: { provider, purpose: "interactive", agentId: "a", env: {} } },
+        { paseo: { providers: { snapshot: async () => (entries instanceof Error ? Promise.reject(entries) : { entries }) } } },
+      ),
     chatgpt: () => sources.get("chatgpt-quota")!.discover({ kind: "global" }),
     choose: async (next: State | Error) => {
       state = next;
@@ -132,4 +136,34 @@ test("a new reading over 80% notifies in the app's language, unless alerts are o
   assert.deepEqual(s.sent, []);
   await s.choose(ready());
   assert.deepEqual(s.sent.map((input) => (input as { title: string }).title), ["ChatGPT · 每周额度已用 81%"], "said as soon as they are on");
+});
+
+test("sessions of an extra account are collected, but only where Paseo can wrap them", async (t) => {
+  const s = await start(t, ready());
+  const work = { extends: "claude", instanceSettings: { configDir: { mode: "managed" } } };
+  const key = { extends: "claude", instanceSettings: { credentialSource: "api_key" } };
+  const glm = { extends: "claude", env: { ANTHROPIC_BASE_URL: "https://example.invalid" } };
+  writeFileSync(path.join(s.home, "config.json"), JSON.stringify({ agents: { providers: { work, key, glm, mine: { extends: "acp" } } } }));
+  const can = (provider: string) => [{ provider, launchWrap: true }];
+  assert.equal(await s.open("work", [{ provider: "work" }]), undefined, "a wrap would stop it from opening");
+  assert.equal(await s.open("work", new Error("offline")), undefined);
+  const opened = await s.open("work", can("work"));
+  assert.ok(opened?.wrap);
+  assert.equal(opened.provider, "work", "the session stays on its own account");
+  for (const id of ["key", "glm", "mine", "gone"]) assert.equal(await s.open(id, can(id)), undefined, id);
+});
+
+test("a Codex account added while Paseo runs is read from its own folder", async (t) => {
+  const s = await start(t, ready());
+  const sessions = path.join(s.home, "providers", "codex-work", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const now = new Date().toISOString();
+  const meta = { timestamp: now, type: "session_meta", payload: { id: "b", timestamp: now, model_provider: "openai", creator_account_id: "b" } };
+  writeFileSync(path.join(sessions, "rollout-b.jsonl"), `${JSON.stringify(meta)}\n${count(33)}`);
+  assert.equal((await s.chatgpt()).length, 0);
+  const work = { extends: "codex", instanceSettings: { codexHome: { mode: "managed" } } };
+  writeFileSync(path.join(s.home, "config.json"), JSON.stringify({ agents: { providers: { "codex-work": work } } }));
+  await s.open("codex-work");
+  await wait(300);
+  assert.equal((await s.chatgpt()).length, 1);
 });
