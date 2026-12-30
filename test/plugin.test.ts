@@ -5,20 +5,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
+import { z } from "zod";
 import { formatCollected, formatDuration, formatPct, formatReset, formatRowValue, isStale, toneFor, type Language } from "../shared/format.ts";
 import en from "../shared/locales/en.ts";
 import { allReadings, onReadings, ownReading, watchReadings } from "../client/readings.ts";
 import zhCN from "../shared/locales/zh-CN.ts";
-import { providerCommands, readBuiltIn, readPaseoConfig } from "../server/claude.ts";
 import { collectorLaunch } from "../server/launch.ts";
 import { codexHomes, readReadings, readSnapshot } from "../server/snapshot.ts";
 import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readSavedReadings } from "../server/store.ts";
 import { chatgptSessionAccount, listAccounts, PRODUCTS, report, toReport, toUsageAccount } from "../server/usage.ts";
 import { watchSnapshot } from "../server/watch.ts";
-import { commandChanges, isLoaded, isolatedCommand, sharedCommand } from "../shared/launch-command.ts";
 import { defaultDisplay, displaySettings, fallbackDisplay, STALE_AFTER_MS } from "../shared/settings.ts";
 import { timeShare, type Reading } from "../shared/quota.ts";
-import type { Snapshot } from "../shared/snapshot.ts";
+import { snapshotSchema, type Snapshot } from "../shared/snapshot.ts";
 import type { HostReadings } from "../shared/view.ts";
 
 const HOUR = 3_600_000;
@@ -155,45 +154,6 @@ test("ChatGPT answers only for sessions that spend it", () => {
   assert.ok(usage.every(({ key }) => /^[0-9a-f]{64}$/.test(key)));
 });
 
-test("knows when a Claude command was edited but not loaded", async () => {
-  const directory = temp();
-  const providers = { claude: { command: ["claude", "--chrome"] }, alt: { extends: "claude" }, codex: { command: ["codex"] } };
-  writeFileSync(path.join(directory, "config.json"), JSON.stringify({ agents: { providers } }));
-  const saved = providerCommands((await readPaseoConfig(directory))!);
-  const loaded = (commands: Record<string, string[]>, ids = ["claude", "alt"]) => isLoaded(ids, (id) => commands[id], saved);
-  assert.equal(loaded({ claude: ["claude", "--chrome"] }), true, "an unrelated provider does not matter");
-  assert.equal(loaded({ claude: ["claude"] }), false);
-  assert.equal(loaded({}), false);
-  assert.equal(loaded({ claude: ["claude", "--chrome"], alt: ["claude"] }), false);
-  assert.equal(loaded({}, ["alt"]), false, "a provider without a command follows the main one");
-  assert.equal(isLoaded(["claude"], () => undefined, {}), true);
-});
-
-test("detects whether the built-in source can still run", async () => {
-  const active = async (config: unknown) => {
-    const directory = temp();
-    writeFileSync(path.join(directory, "config.json"), JSON.stringify(config));
-    const { status, providers } = await readBuiltIn(directory, {});
-    return [status, ...providers].join(" ");
-  };
-  const claude = (command?: string[]) => ({ agents: { providers: { claude: { enabled: true, command } } } });
-  assert.equal(await active(claude()), "active claude");
-  assert.equal(await active(claude(["claude", "--chrome"])), "active claude");
-  assert.equal(await active(claude(["claude", "--setting-sources=user,project,local"])), "off");
-  assert.equal(await active({ ...claude(), daemon: { usage: { enabled: false } } }), "usage-off claude");
-  // Seen in Paseo 0.22.4: `paseo usage ls` lists the built-in source in exactly the "active" cases.
-  const flagged = ["claude", "--setting-sources=user,project,local"];
-  const alt = (provider: object, enabled = true) => ({
-    agents: { providers: { claude: { enabled, command: flagged }, alt: { extends: "claude", ...provider } } },
-  });
-  assert.equal(await active(alt({ env: { CLAUDE_CONFIG_DIR: "/alt" } })), "off");
-  assert.equal(await active(alt({ command: ["claude"] })), "active alt");
-  assert.equal(await active(alt({ command: ["claude"], enabled: false })), "off");
-  assert.equal(await active(alt({ command: ["claude"], env: { ANTHROPIC_API_KEY: "x" } })), "off");
-  assert.equal(await active(alt({ command: ["my-claude-wrapper"] })), "off");
-  assert.equal(await active(alt({ extends: "acp", command: ["x"] }, false)), "active");
-});
-
 test("wraps only sessions it can collect from", () => {
   const data = temp();
   const request = { provider: "claude", purpose: "interactive" } as const;
@@ -278,6 +238,20 @@ test("a disabled harness is not sent to other hosts", async () => {
   assert.deepEqual(await read(ALL), ["claude-code", "codex"]);
   assert.deepEqual(await read({ ...ALL, "claude-code": false }), ["codex"]);
   assert.deepEqual(await read({ ...ALL, codex: false }), ["claude-code"]);
+});
+
+test("apps and hosts with 0.0.5 still understand each other", async () => {
+  // What 0.0.5 asks of a snapshot. An app can keep its old client for a while after the host was updated.
+  const list = z.array(z.string());
+  const older = snapshotSchema.extend({
+    builtIn: z.object({ status: z.enum(["active", "usage-off", "off"]), providers: list, restorable: list }),
+  });
+  const now = await readSnapshot({ dataDir: temp(), paseoHome: temp(), env: { HOME: home("a") }, codex: NO_CODEX, harnesses: ALL, showEmail: true, ...REST });
+  assert.deepEqual(older.parse(now).builtIn, { status: "off", providers: [], restorable: [] }, "nothing for its switch to change");
+  const before = { ...now, builtIn: { status: "active", providers: ["claude"], restorable: [] } };
+  assert.equal(snapshotSchema.safeParse(before).success, true);
+  const { builtIn: _builtIn, ...later } = now;
+  assert.equal(snapshotSchema.safeParse(later).success, true);
 });
 
 test("follows every Codex home that Paseo uses", () => {
@@ -382,15 +356,6 @@ test("marks readings as old after the chosen time", () => {
   assert.equal(isStale(null, NOW, STALE_AFTER_MS["30m"]), false);
 });
 
-test("turns the built-in source off without dropping a custom command", () => {
-  const flag = "--setting-sources=user,project,local";
-  assert.deepEqual(isolatedCommand(undefined), ["claude", flag]);
-  assert.deepEqual(isolatedCommand([]), ["claude", flag]);
-  assert.deepEqual(isolatedCommand(["/opt/claude", "--verbose"]), ["/opt/claude", "--verbose", flag]);
-  assert.deepEqual(isolatedCommand(["claude", "--", "x"]), ["claude", flag, "--", "x"]);
-  assert.deepEqual(isolatedCommand(["claude", "--setting-sources", "user"]), ["claude", "--setting-sources", "user"]);
-});
-
 test("hides the email in the Usage card when asked", async () => {
   const labels = listAccounts("claude", await hostAt(temp(), home("a"), false)).map(toUsageAccount);
   assert.deepEqual(labels.map((account) => account.label), ["Claude"]);
@@ -416,7 +381,6 @@ test("deletes saved readings and nothing else", async () => {
 const hostWith = (): Snapshot => ({
   readings: [],
   harnesses: ALL,
-  builtIn: { status: "off", providers: [], restorable: [] },
   wraps: true,
   showEmail: true,
 });
@@ -484,11 +448,10 @@ test("the marker on a file from an older version is worked out from the clock, n
   const HOME = home("a");
   const marker = async (now: number) => {
     const [account] = listAccounts("claude", await hostAt(data, HOME), now);
-    return timeShare(account!.windows.find((w) => w.id === "seven_day")!, now, HOUR);
+    return timeShare(account!.windows.find((w) => w.id === "seven_day")!, now);
   };
   const exact = (now: number) => 100 * (1 - (Date.parse(at(600)) - now) / (168 * HOUR));
-  // Read 5 minutes ago. However often it is drawn, each place follows from that moment alone.
-  for (const now of [NOW, NOW + 60_000, NOW + 30 * 60_000, NOW]) assert.ok(Math.abs((await marker(now))! - exact(now)) < 1e-9);
-  assert.ok(Math.abs((await marker(NOW + 5 * HOUR))! - exact(NOW + 55 * 60_000)) < 1e-9, "stops an hour after the reading");
+  // However often it is drawn, and however old the number is, each place follows from that moment alone.
+  for (const now of [NOW, NOW + 60_000, NOW + 30 * 60_000, NOW + 5 * HOUR, NOW]) assert.ok(Math.abs((await marker(now))! - exact(now)) < 1e-9);
   assert.equal(readFileSync(file, "utf8"), before, "drawing stores nothing");
 });

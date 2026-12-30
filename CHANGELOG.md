@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.6
+
+- The line for an even pace and the forecast follow the clock until the reset, however old the reading is. They used to stop once it was old, so a limit could look overspent when it was not.
+- Codex sessions count when your Codex config gives OpenAI another name, for example to turn off websockets. Providers with their own address, key or headers still do not count.
+- Archived Codex sessions count too. Numbers of a short session that was archived right away used to be missed.
+- The settings say that Codex sessions outside Paseo are always read.
+- The switch for Paseo's built-in Claude usage is gone. Whether Paseo queries Anthropic is a choice to make in Paseo. If you had turned it off, it stays off: the plugin leaves your Claude command as it is. The README says how to change it by hand.
+
 ## 0.0.5
 
 - The details say where each limit is heading: how much will be used by the reset, or when it runs out. This replaces the line that compared you with an even pace.

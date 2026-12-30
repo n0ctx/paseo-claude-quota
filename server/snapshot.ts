@@ -1,7 +1,7 @@
 import path from "node:path";
 import { HARNESSES, type Harness, type Reading } from "../shared/quota.ts";
 import type { Health, Snapshot } from "../shared/snapshot.ts";
-import { builtInState, readPaseoConfig, readSignedInAccount, type PaseoConfig } from "./claude.ts";
+import { readPaseoConfig, readSignedInAccount, type PaseoConfig } from "./claude.ts";
 import type { CodexQuota } from "./codex.ts";
 import { homeDir, paseoHomeOf } from "./home.ts";
 import { accountFolder } from "./providers.ts";
@@ -47,7 +47,8 @@ export async function readSnapshot(input: {
     // Other hosts show these too, so what is turned off here stays here.
     readings: readings.filter(({ harness }) => input.harnesses[harness]),
     harnesses: input.harnesses,
-    builtIn: builtInState(config, input.env),
+    // For apps still on 0.0.5 or older, which show nothing without it. With empty lists they offer no switch.
+    builtIn: { status: "off", providers: [], restorable: [] },
     // For apps with 0.0.3 or older, which read false as "nothing is collected here".
     wraps: true,
     hostId: input.hostId,

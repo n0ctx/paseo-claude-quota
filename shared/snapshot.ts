@@ -2,16 +2,6 @@ import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 import { HARNESSES, readingSchema } from "./quota.ts";
 
-/** Paseo's own Claude source, which reads the Claude Code login and queries Anthropic. */
-const builtInSchema = z.object({
-  /** "usage-off" means only Paseo's Usage switch holds it back. */
-  status: z.enum(["active", "usage-off", "off"]),
-  /** Providers whose Claude command lets it in. Empty while on if the Claude provider is disabled. */
-  providers: z.array(z.string()),
-  /** Providers it could read again if this plugin's flag left their command. */
-  restorable: z.array(z.string()),
-});
-
 /**
  * "reopen": a session that was opened without a collector finished a reply. "silent": one with a
  * collector did, and no numbers came. "failed": the collector or its files cannot be used.
@@ -23,7 +13,8 @@ export const snapshotSchema = z.object({
   readings: z.array(readingSchema),
   /** The host's choice of harnesses. */
   harnesses: z.record(z.enum(HARNESSES), z.boolean()),
-  builtIn: builtInSchema,
+  /** Nothing reads it since 0.0.6. */
+  builtIn: z.unknown().optional(),
   /** False on Windows hosts, where Claude and Pi sessions start without a collector. */
   wraps: z.boolean(),
   /** The host's ID in Paseo. Missing from older versions, like everything below. */
@@ -36,21 +27,12 @@ export const snapshotSchema = z.object({
   showEmail: z.boolean(),
 });
 
-export type BuiltIn = z.infer<typeof builtInSchema>;
 export type Snapshot = z.infer<typeof snapshotSchema>;
 
 export const quotaWatch = defineSubscription({
   name: "quota.watch",
   input: z.object({}),
   event: snapshotSchema,
-});
-
-/** Reads Paseo's config file again and sends watchers a fresh snapshot. */
-export const recheck = defineRpc({
-  name: "snapshot.recheck",
-  input: z.object({}),
-  /** The command of each provider in the file. Missing from an older host, or if there is no readable file. */
-  output: z.object({ commands: z.record(z.string(), z.array(z.string())).optional() }),
 });
 
 /** The app's language, for the notifications this host writes. */

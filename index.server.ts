@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { PluginHookContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { QuotaAlerts } from "./server/alerts.ts";
-import { providerCommands, readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
+import { readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
 import { CollectorHealth } from "./server/health.ts";
 import { paseoHomeOf } from "./server/home.ts";
@@ -14,7 +14,7 @@ import { chatgptSessionAccount, inputSchema, listAccounts, report, toUsageAccoun
 import { watchSnapshot } from "./server/watch.ts";
 import { HARNESSES, type Harness, type Subscription } from "./shared/quota.ts";
 import { displaySettings, fallbackDisplay, STALE_AFTER_MS, type Display } from "./shared/settings.ts";
-import { deleteReadings, quotaWatch, recheck, setLanguage } from "./shared/snapshot.ts";
+import { deleteReadings, quotaWatch, setLanguage } from "./shared/snapshot.ts";
 import type { HostReadings } from "./shared/view.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -229,12 +229,6 @@ export default function contribute(server: PluginServerContext) {
       },
     ),
   );
-
-  server.handle(recheck, async () => {
-    for (const listener of rechecks) listener();
-    const config = await readPaseoConfig(paseoHome);
-    return config ? { commands: providerCommands(config) } : {};
-  });
 
   server.handle(deleteReadings, async () => {
     const now = Date.now();

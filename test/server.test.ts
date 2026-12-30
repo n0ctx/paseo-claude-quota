@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -206,4 +206,15 @@ test("a Codex account added while Paseo runs is read from its own folder", async
   await s.open("codex");
   await wait(300);
   assert.equal((await s.chatgpt()).length, 1);
+});
+
+test("a Claude command with the flag from an earlier version stays as it is", async (t) => {
+  const home = mkdtempSync(path.join(tmpdir(), "server-"));
+  const config = path.join(home, "config.json");
+  const text = '{"agents": {"providers":\n  {"claude": {"command": ["claude", "--setting-sources=user,project,local"]}}}}';
+  writeFileSync(config, text);
+  const s = await start(t, ready(), home);
+  assert.ok((await s.open("claude"))?.wrap);
+  await s.choose(ready({ pi: false }));
+  assert.equal(readFileSync(config, "utf8"), text);
 });

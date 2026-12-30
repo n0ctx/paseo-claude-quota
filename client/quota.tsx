@@ -25,7 +25,7 @@ function RowMeter({
 }) {
   const { t } = useMessages();
   const { usedPct } = window;
-  const passed = timeShare(window, now, STALE_AFTER_MS[display.staleAfter]);
+  const passed = timeShare(window, now);
   const text = { fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums" as const] };
   return (
     <View style={{ minWidth: 46, gap: 3 }}>

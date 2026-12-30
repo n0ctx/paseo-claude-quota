@@ -257,16 +257,16 @@ test("a used-up limit on one model is not the whole plan's", () => {
   assert.equal(account?.windows[1]?.usedPct, null);
 });
 
-test("an even pace moves with the time until the number is stale", () => {
+test("an even pace follows the clock, however old the number is", () => {
   const share = (window: SavedWindow, now = NOW) => {
-    const passed = timeShare(accounts(host(claude({ windows: [window] })))[0]!.windows[0]!, now, 60 * 60_000);
+    const passed = timeShare(accounts(host(claude({ windows: [window] })))[0]!.windows[0]!, now);
     return passed === null ? null : Math.round(passed);
   };
   assert.equal(share(five(40, 0, 150)), 50);
   assert.equal(share(five(40, -30, 150)), 50, "now, not when the number was collected");
   assert.equal(share(five(40, 0, 150), NOW + 30 * 60_000), 60, "it moves without a new number");
-  assert.equal(share(five(40, -60, 150)), 50, "still moving at the limit");
-  assert.equal(share(five(40, -120, 150)), 30, "stopped an hour after the number, when more may have been used");
+  assert.equal(share(five(40, -149, 150)), 50, "also for a number from just after the period began");
+  assert.equal(share(five(40, -149, 150), NOW + 149 * 60_000), 100, "until the reset");
   assert.equal(share(five(40, 30, 150)), 60, "a number from a host whose clock is ahead");
   assert.deepEqual([share(five(0, 0, 150)), share(five(100, 0, 150)), share(five(40, -60, -1))], [null, null, null]);
   assert.equal(share({ ...five(40, 0, 150), durationSeconds: null }), null);
@@ -274,10 +274,9 @@ test("an even pace moves with the time until the number is stale", () => {
 });
 
 test("a forecast follows the marker, and says nothing before it can know", () => {
-  const HOUR = 60 * 60_000;
   const look = (window: SavedWindow, now = NOW, measure: "used" | "left" = "used", locale = "en") => {
     const open = accounts(host(claude({ windows: [window] })))[0]!.windows[0]!;
-    const ahead = forecast(open, now, HOUR);
+    const ahead = forecast(open, now);
     const english = Object.assign(t, {});
     return ahead && [ahead.verdict, Math.round(ahead.usedPct), forecastNote(ahead, open, measure, now, { locale, t: english as never })];
   };
@@ -290,8 +289,24 @@ test("a forecast follows the marker, and says nothing before it can know", () =>
   assert.equal(look(five(30, 0, 280)), null, "less than a tenth of the period has passed");
   assert.equal(look(five(0, 0, 150)), null);
   assert.equal(look(five(100, 0, 150)), null);
-  assert.equal(look(five(75, -120, 60)), null, "an old number whose forecast time is over");
+  assert.deepEqual(look(five(75, -120, 60))?.slice(0, 2), ["enough", 94], "an old number says less as time goes on");
   // Used 60% in half the week: the rest lasts a third of a week.
   const week = seven(60, 0, 3.5 * DAY);
-  assert.equal(forecast({ ...week, resetEarlyAt: null, spent: null }, NOW, HOUR)?.runsOutAt, NOW + (3.5 * DAY * 60_000 * 2) / 3);
+  assert.equal(forecast({ ...week, resetEarlyAt: null, spent: null }, NOW)?.runsOutAt, NOW + (3.5 * DAY * 60_000 * 2) / 3);
+});
+
+test("the forecast agrees with the line, and never names a time that is over", () => {
+  for (const collected of [30, -1, -90, -149]) {
+    for (let used = 1; used < 100; used++) {
+      for (let later = 0; later < 150; later += 7) {
+        const now = NOW + later * 60_000;
+        const window = combine("x", [claude({ windows: [five(used, collected, 150)] })], now).windows[0]!;
+        const [line, ahead] = [timeShare(window, now)!, forecast(window, now)];
+        assert.equal(ahead === null, line < 10);
+        if (!ahead) continue;
+        assert.ok(ahead.runsOutAt > now);
+        if (used < line) assert.notEqual(ahead.verdict, "short", `${used}% used at ${line}%`);
+      }
+    }
+  }
 });

@@ -11,10 +11,9 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
-import { commandChanges, isLoaded } from "../shared/launch-command.ts";
 import { HARNESSES, type Harness } from "../shared/quota.ts";
 import { displaySettings, type Display } from "../shared/settings.ts";
-import { deleteReadings, recheck, type Snapshot } from "../shared/snapshot.ts";
+import { deleteReadings } from "../shared/snapshot.ts";
 import { AccountSection, SectionNote, type Theme } from "./account.tsx";
 import { formatCollected } from "../shared/format.ts";
 import { HARNESS_NAMES } from "../shared/labels.ts";
@@ -151,6 +150,7 @@ function TerminalSection({ quota }: { quota: Quota | null }) {
     (harness) => values.harnesses[harness] && (values.terminals[harness] || !installed || installed.has(PROVIDER_IDS[harness])),
   );
   if (shown.length === 0) return null;
+  const readsCodex = values.harnesses.codex && (!installed || installed.has(PROVIDER_IDS.codex));
   return (
     <SettingsSection title={t("settings.terminals")}>
       <SettingsCard>
@@ -169,6 +169,9 @@ function TerminalSection({ quota }: { quota: Quota | null }) {
             />
           );
         })}
+        {readsCodex ? (
+          <SettingsRow label={t("settings.terminal", { name: HARNESS_NAMES.codex })} hint={t("settings.terminalHint.codex")} />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   );
@@ -246,57 +249,6 @@ function DisplaySection() {
   );
 }
 
-function BuiltInRow({ snapshot }: { snapshot: Snapshot | null }) {
-  const { t } = useMessages();
-  const paseo = usePaseo();
-  const refresh = useRpc(recheck);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const label = t("settings.builtIn");
-  if (!snapshot) return <SettingsRow label={label} hint={t("settings.builtInUnknown")} />;
-  const { status, providers, restorable } = snapshot.builtIn;
-  const on = status !== "off";
-  const state = {
-    active: t("settings.builtInActive"),
-    "usage-off": t("settings.builtInUsageOff"),
-    off: t("settings.builtInOff"),
-  }[status];
-  const targets = on ? providers : restorable;
-  if (targets.length === 0) {
-    return <SettingsRow label={label} hint={on ? `${state} ${t("settings.claudeDisabled")}` : t("settings.builtInCustom")} />;
-  }
-
-  const change = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      const { config } = await paseo.config.get();
-      const commandOf = (id: string) => {
-        const command = config.providers[id]?.command;
-        return Array.isArray(command) ? command.map(String) : undefined;
-      };
-      const { commands } = await refresh({});
-      if (commands && !isLoaded(targets, commandOf, commands)) throw new Error(t("settings.builtInReload"));
-      await paseo.config.patch({ providers: commandChanges(!on, targets, commandOf) });
-      await refresh({});
-    } catch (cause) {
-      setError(errorText(cause));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <SettingsSwitch
-      label={label}
-      hint={`${state} ${t("settings.builtInHint")}`}
-      error={error}
-      value={on}
-      onValueChange={() => void change()}
-      disabled={busy}
-    />
-  );
-}
-
 function SavedRow() {
   const { t } = useMessages();
   const remove = useRpc(deleteReadings);
@@ -338,9 +290,8 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
       <TerminalSection quota={quota} />
       <AlertSection quota={quota} theme={theme} />
       <DisplaySection />
-      <SettingsSection title={t("settings.source")}>
+      <SettingsSection title={t("settings.data")}>
         <SettingsCard>
-          <BuiltInRow snapshot={quota?.snapshot ?? null} />
           <SavedRow />
         </SettingsCard>
       </SettingsSection>

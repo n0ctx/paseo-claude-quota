@@ -210,15 +210,14 @@ function sourcesOf(placed: { window: QuotaWindow; reading: HostedReading }[]): S
 }
 
 /**
- * The share of a limit's period that has passed. It stops once the number is stale, because more may
- * have been used since. Null when there is nothing to compare: a limit without use may not have
- * started, and one that is used up is over.
+ * The share of a limit's period that has passed. It follows the clock however old the number is, so
+ * that it agrees with the time left shown next to it. Null when there is nothing to compare: a limit
+ * without use may not have started, and one that is used up is over.
  */
-export function timeShare(window: QuotaWindow, now: number, staleAfterMs: number): number | null {
+export function timeShare(window: QuotaWindow, now: number): number | null {
   if (!window.usedPct || window.usedPct >= 100) return null;
-  const collected = time(window.observedAt);
   // Another host's clock may be ahead of this one.
-  return periodShare(window, Math.max(collected, Math.min(now, collected + staleAfterMs)));
+  return periodShare(window, Math.max(time(window.observedAt), now));
 }
 
 /** The share of a limit's period that has passed at `at`, whatever is known about its use. */
@@ -241,15 +240,16 @@ export interface Forecast {
   runsOutAt: number;
 }
 
-/** Where a limit ends up if use goes on as it has so far in this period. Null when it is too early to say. */
-export function forecast(window: QuotaWindow, now: number, staleAfterMs: number): Forecast | null {
-  const passed = timeShare(window, now, staleAfterMs);
+/**
+ * Where a limit ends up if use goes on as it has so far in this period, taking the last number as
+ * still true. Null when it is too early to say.
+ */
+export function forecast(window: QuotaWindow, now: number): Forecast | null {
+  const passed = timeShare(window, now);
   const { usedPct, resetsAt, durationSeconds } = window;
   if (passed === null || passed < FORECAST_FROM_PCT || !usedPct || resetsAt === null || durationSeconds === null) return null;
   const length = durationSeconds * 1000;
   const runsOutAt = time(resetsAt) - length + (length * passed) / usedPct;
-  // An old number can point to a time that is over.
-  if (runsOutAt <= now) return null;
   const atReset = (100 * usedPct) / passed;
   const verdict = atReset > 100 + CLOSE_PCT ? "short" : atReset >= 100 - CLOSE_PCT ? "close" : "enough";
   return { verdict, usedPct: atReset, runsOutAt };

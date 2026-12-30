@@ -7,7 +7,7 @@ import { longName, SUBSCRIPTION_NAMES, type Translate } from "../shared/labels.t
 import en from "../shared/locales/en.ts";
 import zhCN from "../shared/locales/zh-CN.ts";
 import { forecast, FORECAST_FROM_PCT, isShort, periodShare, sameReset, type Account, type QuotaWindow } from "../shared/quota.ts";
-import { STALE_AFTER_MS, type AlertChoice, type Display } from "../shared/settings.ts";
+import type { AlertChoice, Display } from "../shared/settings.ts";
 import { viewQuota, type HostReadings } from "../shared/view.ts";
 import { readJson } from "./store.ts";
 
@@ -56,14 +56,14 @@ export class QuotaAlerts {
   }
 
   /** One at a time, so two quick readings cannot both report the same thing. */
-  check(host: HostReadings, choices: Pick<Display, "alerts" | "staleAfter">, locale: string, now = Date.now()): Promise<void> {
+  check(host: HostReadings, choices: Pick<Display, "alerts">, locale: string, now = Date.now()): Promise<void> {
     this.queue = this.queue
-      .then(() => this.run(host, choices.alerts, STALE_AFTER_MS[choices.staleAfter], languageOf(locale), now))
+      .then(() => this.run(host, choices.alerts, languageOf(locale), now))
       .catch((error) => console.error("Could not check the quota alerts", error));
     return this.queue;
   }
 
-  private async run(host: HostReadings, choice: AlertChoice, staleAfterMs: number, language: AlertLanguage, now: number): Promise<void> {
+  private async run(host: HostReadings, choice: AlertChoice, language: AlertLanguage, now: number): Promise<void> {
     const parsed = fileSchema.safeParse(await readJson(this.file));
     const seen: SeenById = parsed.success ? parsed.data : {};
     let saved = JSON.stringify(seen);
@@ -103,7 +103,7 @@ export class QuotaAlerts {
         const { next, percent, pace } = follow(seen[id], window, choice, now);
         seen[id] = next;
         if (!percent && !pace) continue;
-        if (!(await this.said(compose(account, window, label, percent, staleAfterMs, now, language)))) continue;
+        if (!(await this.said(compose(account, window, label, percent, now, language)))) continue;
         seen[id] = { ...next, told: percent ? Math.max(next.told, window.usedPct) : next.told, ahead: next.ahead || pace };
         save();
       }
@@ -204,12 +204,12 @@ function languageOf(locale: string): AlertLanguage {
 const sentences = (parts: (string | null)[], { locale }: Language) => parts.filter(Boolean).join(locale === "zh-CN" ? "" : " ");
 
 /** A share that was reached says more than the pace, so it leads when both are news. */
-function compose(account: Account, window: OpenWindow, label: string, percent: boolean, staleAfterMs: number, now: number, language: AlertLanguage) {
+function compose(account: Account, window: OpenWindow, label: string, percent: boolean, now: number, language: AlertLanguage) {
   const { t } = language;
   const { usedPct, resetsAt, durationSeconds } = window;
   const value = shownPct(usedPct, "used");
   const names = { name: SUBSCRIPTION_NAMES[account.subscription], limit: longName(window, t) };
-  const end = forecast(window, now, staleAfterMs);
+  const end = forecast(window, now);
   const title = usedPct >= 100 ? t("alert.spent", names) : percent ? t("alert.used", { ...names, value }) : t("alert.pace", names);
   const body = [
     percent || usedPct >= 100 ? null : t("alert.soFar", { value, even: Math.round(periodShare(window, now) ?? 0) }),
