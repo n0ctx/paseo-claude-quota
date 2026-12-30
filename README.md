@@ -65,7 +65,7 @@ For Claude it saves the email, plan name, percentages and reset times on that ho
 
 Requires Paseo 0.22.4 or later on macOS or Linux. Windows is supported but untested.
 
-1. **Install the plugin** with `paseo plugin add git:n0ctx/paseo-claude-quota`. The app asks once per device whether to allow it.
+1. **Install the plugin** with `paseo plugin add git:n0ctx/paseo-claude-quota`. The app asks on each device whether to allow it, and can ask again after an update.
 2. **Reopen running Claude and Pi sessions.** Only sessions opened after the install are collected. Codex needs nothing.
 
 ## Paseo's built-in Claude usage
