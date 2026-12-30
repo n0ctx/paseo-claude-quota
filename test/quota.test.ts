@@ -209,6 +209,74 @@ test("a user ID joins Pi to the user's only account, and never to another user's
   assert.deepEqual(inferred(codex({ windows: [week(40, -300)] }), pi({ userKey: "u", windows: [week(55, -1)] })), [["chatgpt:X", true]]);
 });
 
+/** A week that began an hour ago, after the vendor cut one short that would have ended at 2000. */
+const early = (usedPct: number, observed: number, resets = 7 * DAY - 60, replaced = { usedPct: 14, resetsAt: at(2000) }): SavedWindow =>
+  ({ ...week(usedPct, observed, resets), replaced });
+const mini = (window: SavedWindow): SavedWindow => ({ ...window, id: "codex_mini:10080", scope: "Codex Mini" });
+/** Each account with its numbers, and those of its harnesses that gave one. */
+const shape = (own: HostReadings, all?: HostReadings[]) =>
+  accounts(own, all).map(({ id, windows, harnesses }) => [id, windows.map((w) => w.usedPct), harnesses]);
+
+test("a reading from a period that was cut short joins its account, and never counts over the new one", () => {
+  const named = codex({ windows: [early(3, -50)], completeAt: at(-50) });
+  const alone = [["chatgpt:X", [3], ["codex"]]];
+  // Up to half an hour into the new period, a reply can still bring the old number, after the new one was seen.
+  for (const observed of [-DAY, -61, -55, -31]) {
+    const old = pi({ windows: [week(12, observed, 2000.01)], completeAt: at(observed), limitReached: { at: at(observed), resetsAt: at(2000) } });
+    for (const readings of [[named, old], [old, named]]) {
+      const [account, ...rest] = accounts(host(...readings));
+      assert.deepEqual([account?.id, account?.windows.map((w) => w.usedPct), rest.length], ["chatgpt:X", [3], 0], `${observed}`);
+      assert.deepEqual([account?.collectedAt, account?.sources.length, account?.limitReached], [at(-50), 1, null]);
+      assert.deepEqual(account?.reportedBy, ["codex", "pi"], "a Pi session still finds its account");
+    }
+    assert.deepEqual(shape(host(old), [host(old), host(named)]), alone, "from another host");
+    assert.deepEqual(shape(host(named), [host(named), host(old)]), alone);
+    // A host that last saw the account in the old period does not bring it back.
+    const behind = codex({ windows: [week(13, -2 * DAY, 2000)] });
+    assert.deepEqual(shape(host(behind, old), [host(behind, old), host(named)]), alone);
+  }
+  assert.deepEqual(shape(host(codex({ windows: [early(0, -1)] }), pi({ windows: [week(12, -DAY, 2000)] }))), [["chatgpt:X", [0], ["codex"]]], "nothing used since");
+});
+
+test("a reading that may be from another account than the one with the cut period stays separate", () => {
+  const old = (change: Partial<Reading> = {}, window: SavedWindow = week(12, -DAY, 2000)) => pi({ windows: [window], ...change });
+  const count = (...readings: Reading[]) => accounts(host(...readings)).length;
+  const named = codex({ userKey: "u", windows: [early(3, -1)] });
+  assert.equal(count(named, old()), 1);
+  assert.equal(count(named, old({ userKey: "v" })), 2, "another user");
+  assert.equal(count(named, old({ plan: "ChatGPT Plus" })), 2);
+  assert.equal(count(named, old({ plan: null })), 2);
+  assert.equal(count(named, old({}, week(12, -DAY, 2010))), 2, "another reset");
+  assert.equal(count(named, old({}, week(0, -DAY, 2000))), 2, "an unused limit has no period");
+  assert.equal(count(named, old({}, mini(week(12, -DAY, 2000)))), 2, "another limit");
+  assert.equal(count(named, old({}, week(12, -29, 2000))), 2, "still in the old period long after the account left it");
+  assert.equal(count(codex({ windows: [early(3, -1, 7 * DAY - 60, { usedPct: 0, resetsAt: at(2000) })] }), old()), 2);
+  assert.equal(count(codex({ windows: [week(3, -1, 7 * DAY - 60)] }), old()), 2, "nothing says what was before");
+  assert.equal(count(codex({ windows: [early(3, -1, 1500)] }), old()), 2, "a period that ends sooner did not replace it");
+  // Both accounts were, or are, in a period that ends then.
+  const second = codex({ key: "Y", userKey: "w", windows: [early(5, -2)] });
+  const current = codex({ key: "Y", userKey: "w", windows: [week(40, -2, 2000)] });
+  for (const other of [second, current]) {
+    for (const readings of [[named, other, old()], [other, old(), named]]) {
+      assert.deepEqual(shape(host(...readings)).map(([id]) => id).sort(), ["chatgpt:X", "chatgpt:Y", `chatgpt:pi:0`]);
+    }
+  }
+  // One person with two workspaces, of which only one was in that period.
+  const workspace = codex({ key: "Y", userKey: "u", windows: [week(40, -2, 3000)] });
+  assert.deepEqual(shape(host(named, workspace, old({ userKey: "u" }))).map(([id]) => id), ["chatgpt:X", "chatgpt:Y"]);
+});
+
+test("a limit on one model outlives a cut period only as far as that is known", () => {
+  const seen = (named: SavedWindow[], ...old: SavedWindow[]) => shape(host(codex({ windows: named }), pi({ windows: old })));
+  const [plan, before] = [early(3, -50), week(12, -DAY, 2000)];
+  assert.deepEqual(seen([plan], before, mini(week(80, -DAY, 5000))), [["chatgpt:X", [3], ["codex"]]], "from before, so it may be over");
+  assert.deepEqual(seen([plan], before, mini(week(4, -5, 9000))), [["chatgpt:X", [3, 4], ["codex", "pi"]]], "from after");
+  assert.deepEqual(seen([plan, mini(week(70, -2 * DAY, 5000))], before, mini(week(80, -DAY, 5000))), [["chatgpt:X", [3, 80], ["codex", "pi"]]], "still in the same period");
+  // Only the limit on the model was cut short.
+  assert.deepEqual(seen([week(20, -2 * DAY), mini(plan)], week(30, -DAY), mini(week(12, -40, 2000))), [["chatgpt:X", [30, 3], ["codex", "pi"]]]);
+  assert.deepEqual(seen([mini(plan)], mini(before)), [["chatgpt:X", [3], ["codex"]]]);
+});
+
 test("a pinned account stays first, also once its account is known", () => {
   const old = codex({ windows: [week(40, -300)] });
   const recent = codex({ key: "Y", windows: [week(5, -1, 3000)] });

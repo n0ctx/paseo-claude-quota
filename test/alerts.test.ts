@@ -253,3 +253,15 @@ test("names the account only when there are several and the email may show", asy
   assert.match(await bodyOf(host(reading(90), second)), /a@example\.invalid/);
   assert.doesNotMatch(await bodyOf({ ...host(reading(90), second), showEmail: false }), /@/);
 });
+
+test("a period that was cut short brings no alert from an old reading without an account", async () => {
+  const week = (usedPct: number, resetsAt: number, age: number, replaced: { usedPct: number; resetsAt: string } | null = null) =>
+    ({ id: "codex:10080", durationSeconds: 604_800, scope: null, usedPct, resetsAt: iso(resetsAt), observedAt: iso(NOW - age), replaced });
+  const chatgpt = (change: Partial<Reading>): Reading => ({ ...reading(0), subscription: "chatgpt", harness: "codex", key: "X", label: "", plan: "ChatGPT Pro", signedIn: false, ...change });
+  const old = chatgpt({ harness: "pi", key: null, windows: [week(12, NOW + HOUR, DAY)] });
+  const own = host(old, chatgpt({ windows: [week(3, NOW + 7 * DAY - HOUR, 0, { usedPct: 14, resetsAt: iso(NOW + HOUR) })] }));
+  const { check } = start({ percent: { on: false }, reset: { on: true } });
+  assert.deepEqual(await check(host(old), NOW - HOUR), [], "seen before the account is known");
+  assert.deepEqual(await check(own), []);
+  assert.deepEqual(await check(own, NOW + HOUR + 1000), [], "the limit was already reset");
+});

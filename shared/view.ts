@@ -10,6 +10,7 @@ import {
   type HostedReading,
   type Reading,
   type Subscription,
+  withoutCutShort,
 } from "./quota.ts";
 import type { Pin } from "./settings.ts";
 
@@ -102,7 +103,7 @@ interface Owner {
 /**
  * The account a reading belongs to, or null for one of its own. A harness that names only the user
  * can still mean one of several accounts, and one that names nobody leaves the plan and reset time
- * to go by. Users that are known to differ are never joined.
+ * to go by. Users that are known to differ are never joined, and a match with two accounts is none.
  */
 function ownerOf(reading: Reading, known: readonly Reading[], now: number): Owner | null {
   const { subscription, key, userKey } = reading;
@@ -111,8 +112,8 @@ function ownerOf(reading: Reading, known: readonly Reading[], now: number): Owne
   const sameUser = named.filter((other) => userKey && other.userKey === userKey && other.plan === reading.plan);
   if (new Set(sameUser.map((other) => other.key)).size === 1) return { id: `${subscription}:${sameUser[0]!.key}`, inferred: false };
   const possible = sameUser.length > 0 ? sameUser : userKey ? named.filter((other) => !other.userKey) : known;
-  const match = possible.find((other) => looksSame(reading, other, now));
-  if (match) return { id: ownerOf(match, known, now)!.id, inferred: true };
+  const [match, ...others] = new Set(possible.filter((other) => looksSame(reading, other, now)).map((other) => ownerOf(other, known, now)!.id));
+  if (match && others.length === 0) return { id: match, inferred: true };
   return userKey ? { id: userId(subscription, userKey), inferred: false } : null;
 }
 
@@ -123,10 +124,15 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
       .map((reading) => ({ host, index, reading })),
   );
   const identified = entries.map(({ reading }) => reading).filter(({ key, userKey }) => key ?? userKey);
+  const named = (id: string) =>
+    identified.filter((other) => {
+      const owner = ownerOf(other, identified, now);
+      return owner?.id === id && !owner.inferred;
+    });
   const groups = new Map<string, { host: HostReadings; reading: HostedReading }[]>();
   for (const { host, index, reading } of entries) {
     const { id, inferred } = ownerOf(reading, identified, now) ?? { id: `${subscription}:${reading.harness}:${index}`, inferred: false };
-    const hosted = { ...reading, hostId: host.hostId ?? null, own: host === own, inferred };
+    const hosted = { ...(inferred ? withoutCutShort(reading, named(id)) : reading), hostId: host.hostId ?? null, own: host === own, inferred };
     groups.set(id, [...(groups.get(id) ?? []), { host, reading: hosted }]);
   }
   return [...groups].flatMap(([id, members]) => {

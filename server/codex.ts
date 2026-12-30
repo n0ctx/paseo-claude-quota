@@ -2,7 +2,7 @@ import { open, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
-import { replacedBy, sameReset, type Reading, type SavedWindow } from "../shared/quota.ts";
+import { LATE_BY_MS, replacedBy, sameReset, type Reading, type SavedWindow } from "../shared/quota.ts";
 import { readModelProviders } from "./codex-config.ts";
 import { chatgptPlan, chatgptWindow } from "./store.ts";
 
@@ -12,8 +12,6 @@ const MAX_FILES = 500;
 const CHUNK_BYTES = 1024 * 1024;
 /** Longer lines hold images or pasted files, never quota. */
 const MAX_LINE_BYTES = 1024 * 1024;
-/** A long reply can report numbers from when it started, after another session saw newer ones. */
-const LATE_BY_MS = 30 * 60_000;
 /** How soon after its creation a session is still on the account that created it. */
 const NEW_MS = 30 * 60_000;
 /** How often known files are checked for more, and how often new files are looked for. */

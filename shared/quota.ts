@@ -103,6 +103,8 @@ const FORGET_AFTER_MS = 7 * DAY_MS;
 const SAME_RESET_MS = 60_000;
 /** Less than this is a vendor rounding its times. */
 const EARLY_BY_MS = 10 * 60_000;
+/** A long reply can report numbers from when it started, after another session saw newer ones. */
+export const LATE_BY_MS = 30 * 60_000;
 /** How long after its reset time a used-up limit still counts as possibly used up. */
 const UNCONFIRMED_MS = DAY_MS;
 
@@ -296,9 +298,25 @@ function collectedAt(windows: QuotaWindow[]): string | null {
   return windows.map(({ observedAt }) => observedAt).sort().at(-1) ?? null;
 }
 
+const isSamePeriod = (window: SavedWindow, other: SavedWindow) =>
+  other.id === window.id && other.usedPct > 0 && sameReset(other.resetsAt, window.resetsAt);
+
+/**
+ * Until when numbers from the period of `window` could still come in, if the vendor cut that period
+ * short to start the one of `next`. Null if it did not, or if `window` was seen in it even later,
+ * which only another account can be.
+ */
+function cutShortAt(window: SavedWindow, next: SavedWindow): number | null {
+  const start = resetEarlyAt(next);
+  if (start === null || !next.replaced || !isSamePeriod(window, { ...next, ...next.replaced })) return null;
+  const end = time(start) + LATE_BY_MS;
+  return time(window.observedAt) <= end ? end : null;
+}
+
 /**
  * Whether a reading without an account comes from the same one as `named`. A limit starts with the
- * first use after a reset, so two accounts on one plan do not share the minute it ends.
+ * first use after a reset, so two accounts on one plan do not share the minute it ends. The period
+ * before counts too, if it was cut short: a reading from it would otherwise wait for the old reset.
  */
 export function looksSame(unnamed: Reading, named: Reading, now: number): boolean {
   if (unnamed.subscription !== named.subscription || !unnamed.plan || unnamed.plan !== named.plan) return false;
@@ -306,8 +324,33 @@ export function looksSame(unnamed: Reading, named: Reading, now: number): boolea
     (window) =>
       time(window.resetsAt) > now &&
       window.usedPct > 0 &&
-      named.windows.some((other) => other.id === window.id && other.usedPct > 0 && sameReset(other.resetsAt, window.resetsAt)),
+      named.windows.some((other) => isSamePeriod(window, other) || cutShortAt(window, other) !== null),
   );
+}
+
+/**
+ * What `reading` still says about its account, given the other readings of that account. A limit whose
+ * period was cut short is over. With one of the whole plan, so is all else from before that time,
+ * unless the account is still in the same period.
+ */
+export function withoutCutShort(reading: Reading, others: readonly Reading[]): Reading {
+  const known = others.flatMap(({ windows }) => windows);
+  const cuts = reading.windows.flatMap((window) => {
+    const ends = known.flatMap((next) => cutShortAt(window, next) ?? []);
+    return ends.length > 0 ? [{ window, end: Math.max(...ends) }] : [];
+  });
+  const planEnd = Math.max(-Infinity, ...cuts.filter(({ window }) => window.scope === null).map(({ end }) => end));
+  const isLater = (at: string) => time(at) > planEnd;
+  return {
+    ...reading,
+    windows: reading.windows.filter(
+      (window) =>
+        !cuts.some((cut) => cut.window === window) &&
+        (isLater(window.observedAt) || known.some((other) => isSamePeriod(window, other))),
+    ),
+    completeAt: reading.completeAt && isLater(reading.completeAt) ? reading.completeAt : null,
+    limitReached: reading.limitReached && isLater(reading.limitReached.at) ? reading.limitReached : null,
+  };
 }
 
 export const hasOpenWindow = ({ windows }: Account) => windows.some(({ resetsAt }) => resetsAt !== null);

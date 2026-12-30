@@ -195,6 +195,17 @@ test("a Claude session starts without the relay when a file it needs has gone", 
   assert.deepEqual(run(), [7, "|a b|$HOME|"]);
 });
 
+test("the Usage view has one ChatGPT card after a period was cut short", () => {
+  const window = (usedPct: number, resets: number, observed: number, replaced: { usedPct: number; resetsAt: string } | null = null) =>
+    ({ id: "codex:10080", durationSeconds: 604_800, scope: null, usedPct, resetsAt: at(resets), observedAt: at(observed), replaced });
+  const old = chatgpt({ harness: "pi", key: null, windows: [window(12, 2000, -1440)] });
+  const named = chatgpt({ windows: [window(3, 7 * 1440 - 60, -5, { usedPct: 14, resetsAt: at(2000) })] });
+  const [account, ...rest] = listAccounts("chatgpt", { readings: [old, named], harnesses: ALL, showEmail: true }, NOW);
+  assert.deepEqual([account?.key, account?.windows[0]?.usedPct, account?.collectedAt, rest.length], [A, 3, at(-5), 0]);
+  const session = { kind: "session", provider: "pi", model: "openai-codex/gpt-6-luna", env: {} } as const;
+  assert.equal(chatgptSessionAccount(session, [account!], null)?.key, A);
+});
+
 test("a refusal before any numbers is not reported as no data", () => {
   const refused = chatgpt({ windows: [], limitReached: { at: at(-5), resetsAt: null } });
   const [account] = listAccounts("chatgpt", { readings: [refused], harnesses: ALL, showEmail: true }, NOW);
