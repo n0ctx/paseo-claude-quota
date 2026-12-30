@@ -34,12 +34,14 @@ const text = zh ? {
   how: "不读登录凭证，不多发请求。",
   steps: [["你照常使用", "在 Claude Code、Codex 或 Pi 里开会话，和平时一样。"], ["会话里带着额度", "服务商随回复一起发来。"], ["插件把数字显示在侧栏", "数字留在你自己的设备上。"]],
   set: "读取哪些工具，<br>由你决定。",
+  alert: "什么时候提醒，<br>由你设定。",
 } : {
   cover: "Claude and<br>ChatGPT quota.",
   detail: "Every limit, and<br>when it resets.",
   how: "Never reads your login tokens. Sends no extra requests.",
   steps: [["You work as usual", "In Claude Code, Codex or Pi, as you always do."], ["Quota comes along", "The service sends it with its replies."], ["The sidebar shows it", "The numbers stay on your own devices."]],
   set: "You choose which<br>tools it reads.",
+  alert: "Alerts when<br>you want them.",
 };
 const mark = (size = 512) => `<svg viewBox="0 0 512 512" width="${size}" height="${size}"><defs><clipPath id="t"><rect width="512" height="512" rx="116"/></clipPath></defs>
 <g clip-path="url(#t)"><rect width="512" height="512" fill="#f3efe4"/><rect width="302" height="512" fill="#6cc08b"/></g>
@@ -57,7 +59,7 @@ const art = {
     ${shot("lo", [0, 0, 640, 322], 640, 1.25, "right:125px;bottom:62px")}</div>`,
   2: () => `<div class="art">${level(78, "amber")}${brand}
     <h1 style="left:150px;top:400px">${text.detail}</h1>
-    ${shot("hi", [0, 0, 302, 270], 302, 2.8, "right:130px;top:162px")}</div>`,
+    ${shot("hi", [0, 0, 302, 260], 302, 2.8, "right:130px;top:176px")}</div>`,
   3: () => `<div class="art dark">${brand}
     <h1 style="left:150px;top:${zh ? 330 : 255}px;max-width:1500px">${text.how}</h1>
     <div class="line"><i></i>${[150, 690, 1230].map((x) => `<b style="left:${x}px"></b>`).join("")}</div>
@@ -65,6 +67,9 @@ const art = {
   4: () => `<div class="art">${level(59, "green")}${brand}
     <h1 style="left:150px;top:400px">${text.set}</h1>
     ${shot("set", [0, 0, 572, 505], 572, 1.5, "right:110px;top:161px")}</div>`,
+  5: () => `<div class="art">${level(70, "amber")}${brand}
+    <h1 style="left:150px;top:400px">${text.alert}</h1>
+    ${shot("alert", [0, 0, 572, zh ? 380 : 399], 572, 1.65, `right:80px;top:${zh ? 226 : 210}px`)}</div>`,
 };
 document.body.innerHTML = art[n]();
 if (n === "icon") document.body.style.cssText = "width:512px;height:512px;background:none";

@@ -7,7 +7,8 @@
     "assets/en/1-sidebar.png",
     "assets/en/2-limits.png",
     "assets/en/3-how-it-works.png",
-    "assets/en/4-settings.png"
+    "assets/en/4-settings.png",
+    "assets/en/5-alerts.png"
   ],
   "translations": {
     "zh-CN": {
@@ -16,7 +17,8 @@
         "assets/zh-CN/1-sidebar.png",
         "assets/zh-CN/2-limits.png",
         "assets/zh-CN/3-how-it-works.png",
-        "assets/zh-CN/4-settings.png"
+        "assets/zh-CN/4-settings.png",
+        "assets/zh-CN/5-alerts.png"
       ]
     }
   },

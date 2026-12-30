@@ -14,6 +14,6 @@ async page => {
     await context.close();
   };
   await one("icon", "en", "icon");
-  for (const lang of ["en", "zh-CN"]) await Promise.all([1, 2, 3, 4].map((n) => one(n, lang, `${lang}-${n}`)));
+  for (const lang of ["en", "zh-CN"]) await Promise.all([1, 2, 3, 4, 5].map((n) => one(n, lang, `${lang}-${n}`)));
   return "rendered";
 }
