@@ -146,8 +146,8 @@ export default function contribute(server: PluginServerContext) {
     // The time makes every look count: a limit can reset without anything else changing.
     async () => ({ host: await readHost(), display: await readSaved(), now: Date.now() }),
     ({ host, display }) => {
-      // Unknown choices send nothing and forget nothing.
-      if (display) void readLanguage(dataDir).then((locale) => alerts.check(host, display, locale));
+      // Unknown choices and numbers send nothing and forget nothing.
+      if (display && (codex.scanned || !display.harnesses.codex)) void readLanguage(dataDir).then((locale) => alerts.check(host, display, locale));
     },
     (listener) => {
       const unsubscribe = [settings.subscribe(listener), codex.onChange(listener)];

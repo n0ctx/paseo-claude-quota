@@ -107,6 +107,8 @@ export class CodexQuota {
   private recent: readonly SessionFile[] = [];
   /** Whether a sessions folder is there but could not be read. */
   failed = false;
+  /** Whether the first scan is over. Before that, a missing number says nothing. */
+  scanned = false;
 
   /** Reads the sessions of the last week, or what was added to them since. */
   async scan(homes: readonly string[], now = Date.now()): Promise<void> {
@@ -116,7 +118,7 @@ export class CodexQuota {
       const found = (await Promise.all(homes.map((home) => recentFiles(home, now)))).flat();
       this.recent = found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_FILES);
       await this.read(this.recent);
-    });
+    }).finally(() => (this.scanned = true));
   }
 
   /** Reads what was added to the files the last scan found. */
@@ -202,6 +204,7 @@ export class CodexQuota {
     observations.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const others = new Map([...new Set(observations.map(({ session }) => session))].map((session) => [session, this.othersOf(session)]));
     for (const observation of observations) this.apply(observation, others.get(observation.session)!);
+    this.scanned = true;
     if (observations.length > 0) this.notify();
   }
 

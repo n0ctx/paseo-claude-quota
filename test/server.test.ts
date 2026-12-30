@@ -25,14 +25,13 @@ const count = (used: number, resetsIn = 86_400) =>
   })}\n`;
 
 /** The plugin's server half in a Paseo that has only what these tests need. */
-async function start(t: TestContext, first: State | Error) {
-  const home = mkdtempSync(path.join(tmpdir(), "server-"));
+async function start(t: TestContext, first: State | Error, home = mkdtempSync(path.join(tmpdir(), "server-"))) {
   const dataDir = path.join(home, "plugin-data", "claude-quota");
   const sessions = path.join(home, "codex", "sessions");
   for (const directory of [dataDir, sessions]) mkdirSync(directory, { recursive: true });
   const session = path.join(sessions, "rollout-a.jsonl");
   const id = { id: "a", timestamp: new Date().toISOString(), model_provider: "openai", creator_account_id: "a" };
-  writeFileSync(session, `${JSON.stringify({ timestamp: id.timestamp, type: "session_meta", payload: id })}\n`);
+  if (!existsSync(session)) writeFileSync(session, `${JSON.stringify({ timestamp: id.timestamp, type: "session_meta", payload: id })}\n`);
   // HOME too, because the plugin can add files to harness folders there.
   Object.assign(process.env, { HOME: home, PASEO_HOME: home, CODEX_HOME: path.join(home, "codex") });
   let state = first;
@@ -151,6 +150,19 @@ test("a reset notifies although nothing else has changed", async (t) => {
   await s.choose(on);
   await s.choose({ status: "invalid" });
   assert.deepEqual(s.sent.map((input) => (input as { title: string }).title), ["ChatGPT · Weekly: limit reset"]);
+});
+
+test("a reset while Paseo was closed is said after the restart", async (t) => {
+  const { alerts } = ready().values;
+  const on = { status: "ready" as const, values: { ...ready().values, alerts: { ...alerts, reset: { ...alerts.reset, on: true } } } };
+  const before = await start(t, on);
+  appendFileSync(before.session, count(20, 5));
+  await wait(3500);
+  before.stop();
+  await wait(2000);
+  const after = await start(t, on, before.home);
+  await wait(300);
+  assert.deepEqual(after.sent.map((input) => (input as { title: string }).title), ["ChatGPT · Weekly: limit reset"]);
 });
 
 test("sessions of an extra account are collected, but only where Paseo can wrap them", async (t) => {

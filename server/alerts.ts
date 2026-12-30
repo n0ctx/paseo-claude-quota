@@ -79,13 +79,17 @@ export class QuotaAlerts {
     // First, so what was said moves along with an account that has a new name.
     for (const { account } of accounts) for (const window of account.windows) if (isOpen(window)) adopt(seen, account, window, listed);
 
+    const unsaid = new Set<string>();
     for (const [id, before] of Object.entries(seen)) {
       if (Date.parse(before.resetsAt) > now) continue;
       const current = accounts.flatMap(({ account }) => account.windows.map((window) => ({ id: idOf(account, window), window }))).find((entry) => entry.id === id);
       // Vendors move a reset by a second or so.
       if (current && isOpen(current.window) && sameReset(current.window.resetsAt, before.resetsAt)) continue;
       const news = resetNews(host, id, before, choice.reset, language, now);
-      if (news && !(await this.said(news))) continue;
+      if (news && !(await this.said(news))) {
+        unsaid.add(id);
+        continue;
+      }
       delete seen[id];
       save();
     }
@@ -94,6 +98,8 @@ export class QuotaAlerts {
       for (const window of account.windows) {
         if (!isOpen(window)) continue;
         const id = idOf(account, window);
+        // The new period waits until the end of the old one was said.
+        if (unsaid.has(id)) continue;
         const { next, percent, pace } = follow(seen[id], window, choice, now);
         seen[id] = next;
         if (!percent && !pace) continue;

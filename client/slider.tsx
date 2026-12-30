@@ -41,30 +41,27 @@ export interface SliderProps {
   onPreview(value: number | null): void;
   /** On release. */
   onCommit(value: number): void;
-  disabled: boolean;
   theme: Theme;
 }
 
-export function Slider({ value, min, max, label, text, onPreview, onCommit, disabled, theme }: SliderProps) {
+export function Slider({ value, min, max, label, text, onPreview, onCommit, theme }: SliderProps) {
   const [width, setWidth] = useState(0);
   const [focused, setFocused] = useState(false);
   const drag = useRef<{ from: number; pageX: number; moving: boolean; value: number } | null>(null);
   const typed = useRef<{ value: number; timer: ReturnType<typeof setTimeout> } | null>(null);
-  const commit = useRef(onCommit);
-  commit.current = onCommit;
+  const latest = useRef(onCommit);
+  latest.current = onCommit;
 
   const saveTyped = () => {
     if (!typed.current) return;
     clearTimeout(typed.current.timer);
-    const { value } = typed.current;
+    const { value: last } = typed.current;
     typed.current = null;
-    commit.current(value);
+    latest.current(last);
   };
-  // Leaving the screen right after a key still saves it.
-  useEffect(() => saveTyped, []);
+  useEffect(() => () => clearTimeout(typed.current?.timer), []);
 
   const step = (by: number) => {
-    if (disabled) return;
     const next = Math.min(max, Math.max(min, (typed.current?.value ?? value) + by));
     clearTimeout(typed.current?.timer);
     typed.current = { value: next, timer: setTimeout(saveTyped, KEY_SETTLE_MS) };
@@ -97,7 +94,7 @@ export function Slider({ value, min, max, label, text, onPreview, onCommit, disa
   return (
     <View
       {...web}
-      focusable={!disabled}
+      focusable
       onFocus={({ target }) => {
         // On the web, a press also focuses, and needs no ring.
         const element = target as unknown as { matches?(selector: string): boolean };
@@ -110,7 +107,6 @@ export function Slider({ value, min, max, label, text, onPreview, onCommit, disa
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel={label}
-      accessibilityState={{ disabled }}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={value}
@@ -118,7 +114,7 @@ export function Slider({ value, min, max, label, text, onPreview, onCommit, disa
       accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
       onAccessibilityAction={({ nativeEvent }: AccessibilityActionEvent) => step(nativeEvent.actionName === "increment" ? 1 : -1)}
       onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}
-      onStartShouldSetResponder={() => !disabled}
+      onStartShouldSetResponder={() => true}
       onResponderGrant={({ nativeEvent }) => {
         clearTimeout(typed.current?.timer);
         typed.current = null;
@@ -139,8 +135,8 @@ export function Slider({ value, min, max, label, text, onPreview, onCommit, disa
         onPreview(null);
       }}
       style={[
-        { height: BAND, justifyContent: "center", opacity: disabled ? 0.5 : 1 },
-        { touchAction: "pan-y", userSelect: "none", cursor: disabled ? "auto" : "pointer", outlineStyle: "none" } as object,
+        { height: BAND, justifyContent: "center" },
+        { touchAction: "pan-y", userSelect: "none", cursor: "pointer", outlineStyle: "none" } as object,
       ]}
     >
       <View pointerEvents="none" style={{ height: TRACK, borderRadius: TRACK / 2, backgroundColor: border }}>

@@ -159,6 +159,17 @@ test("a reset that was not shown is tried again", async () => {
   assert.equal((await check(own, NOW + HOUR + 61_000)).length, 0);
 });
 
+test("a reset that was not shown is not lost to the numbers of the next period", async () => {
+  const { check, answer } = start(resets);
+  await check(host(reading(40, 30)));
+  const next = host(reading(40, 5, { fiveReset: NOW + 6 * HOUR, age: -HOUR - 2000 }));
+  answer.status = "rate_limited";
+  assert.equal((await check(next, NOW + HOUR + 3000)).length, 1);
+  answer.status = "sent";
+  assert.deepEqual(await check(next, NOW + HOUR + 33_000), ["Claude · 5-hour: limit reset"]);
+  assert.deepEqual(await check(next, NOW + 6 * HOUR + 1000), ["Claude · 5-hour: limit reset"], "the next period is followed again");
+});
+
 test("a short limit on one model stays quiet, because its switches can be hidden", async () => {
   const own = reading(10, 95);
   own.windows[0]!.scope = "Spark";
