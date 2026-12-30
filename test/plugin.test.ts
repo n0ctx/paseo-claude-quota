@@ -208,6 +208,9 @@ test("the Usage view has one ChatGPT card after a period was cut short", () => {
   const second = [chatgpt({ key: "b".repeat(64), userKey: "v", windows: [window(40, 9000, -100)] }), chatgpt({ harness: "pi", key: null, userKey: "v", windows: [window(40, 9000, -101)] })];
   const both = listAccounts("chatgpt", { readings: [old, named, ...second], harnesses: ALL, showEmail: true }, NOW);
   assert.deepEqual([both.map(({ key }) => key), chatgptSessionAccount(session, both, null)?.key], [[A, "b".repeat(64)], "b".repeat(64)]);
+  // It still tells which account Pi used last.
+  const before = second.map((reading) => ({ ...reading, windows: [window(40, 9000, -3000)] }));
+  assert.equal(chatgptSessionAccount(session, listAccounts("chatgpt", { readings: [...before, old, named], harnesses: ALL, showEmail: true }, NOW), null)?.key, A);
 });
 
 test("a refusal before any numbers is not reported as no data", () => {

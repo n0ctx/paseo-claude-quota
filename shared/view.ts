@@ -129,7 +129,7 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
     const { id, inferred } = ownerOf(reading, identified, now) ?? { id: `${subscription}:${reading.harness}:${index}`, inferred: false };
     // Pi does not name the account, and can bring numbers from a period that Codex already saw end.
     const current = reading.key ? reading : withoutCutShort(reading, identified.filter(({ key }) => key && id === `${subscription}:${key}`));
-    const hosted = { ...current, hostId: host.hostId ?? null, own: host === own, inferred };
+    const hosted = { ...current, seenAt: lastSeen(reading), hostId: host.hostId ?? null, own: host === own, inferred };
     groups.set(id, [...(groups.get(id) ?? []), { host, reading: hosted }]);
   }
   return [...groups].flatMap(([id, members]) => {

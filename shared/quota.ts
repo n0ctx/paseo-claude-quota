@@ -53,6 +53,8 @@ export interface HostedReading extends Reading {
   own?: boolean;
   /** The account follows from the plan and reset time only. */
   inferred?: boolean;
+  /** When it was last seen, if numbers that no longer count were left out. */
+  seenAt?: number;
 }
 
 /** One harness on one host, with the limits whose newest numbers it gave. */
@@ -92,7 +94,7 @@ export interface Account {
   formatChanged: boolean;
   /** Where the numbers shown come from. */
   harnesses: Harness[];
-  /** When each harness last reported on the account, also with numbers that are now older. 0 if those no longer count. */
+  /** When each harness last reported on the account, also with numbers that are now older or no longer count. */
   reportedAt: Partial<Record<Harness, number>>;
 }
 
@@ -194,7 +196,7 @@ export function combine(id: string, readings: [HostedReading, ...HostedReading[]
     formatChanged: (sources.length > 0 ? sources : readings).some(({ formatChanged }) => formatChanged),
     harnesses: harnessesOf(sources.length > 0 ? sources : readings),
     reportedAt: Object.fromEntries(
-      harnessesOf(readings).map((harness) => [harness, Math.max(...readings.filter((r) => r.harness === harness).map(lastSeen))]),
+      harnessesOf(readings).map((harness) => [harness, Math.max(...readings.filter((r) => r.harness === harness).map((r) => r.seenAt ?? lastSeen(r)))]),
     ),
   };
 }
@@ -319,21 +321,28 @@ function cutShortAt(window: SavedWindow, next: SavedWindow): number | null {
  * Whether a reading without an account comes from the same one as `named`. A limit starts with the
  * first use after a reset, so two accounts on one plan do not share the minute it ends. The period
  * before counts too, if it was cut short, also once its old reset has passed: other limits in the
- * reading can last longer.
+ * reading can last longer. It has to be from the last reply about the whole plan, because a limit
+ * on one model stays in the reading when someone switches accounts.
  */
 export function looksSame(unnamed: Reading, named: Reading, now: number): boolean {
   if (unnamed.subscription !== named.subscription || !unnamed.plan || unnamed.plan !== named.plan) return false;
+  const lastReply = Math.max(0, ...unnamed.windows.filter(({ scope }) => scope === null).map(({ observedAt }) => time(observedAt)));
   return unnamed.windows.some(
     (window) =>
       window.usedPct > 0 &&
-      named.windows.some((other) => (time(window.resetsAt) > now && isSamePeriod(window, other)) || cutShortAt(window, other) !== null),
+      named.windows.some(
+        (other) =>
+          (time(window.resetsAt) > now && isSamePeriod(window, other)) ||
+          (time(window.observedAt) >= lastReply && cutShortAt(window, other) !== null),
+      ),
   );
 }
 
 /**
  * What `reading` still says about its account, given the other readings of that account. A limit whose
  * period was cut short is over. With one of the whole plan, so is all else from before that time,
- * unless the account is still in the same period.
+ * unless the account is still in the same period. A refusal comes at once, so one from after the
+ * reset counts if it names another reset.
  */
 export function withoutCutShort(reading: Reading, others: readonly Reading[]): Reading {
   const known = others.flatMap(({ windows }) => windows);
@@ -343,6 +352,9 @@ export function withoutCutShort(reading: Reading, others: readonly Reading[]): R
   });
   const planEnd = Math.max(-Infinity, ...cuts.filter(({ window }) => window.scope === null).map(({ end }) => end));
   const isLater = (at: string) => time(at) > planEnd;
+  const isOver = ({ at, resetsAt }: NonNullable<Reading["limitReached"]>) =>
+    !isLater(at) &&
+    (time(at) <= planEnd - LATE_BY_MS || resetsAt === null || cuts.some(({ window }) => sameReset(window.resetsAt, resetsAt)));
   return {
     ...reading,
     windows: reading.windows.filter(
@@ -351,7 +363,7 @@ export function withoutCutShort(reading: Reading, others: readonly Reading[]): R
         (isLater(window.observedAt) || known.some((other) => isSamePeriod(window, other))),
     ),
     completeAt: reading.completeAt && isLater(reading.completeAt) ? reading.completeAt : null,
-    limitReached: reading.limitReached && isLater(reading.limitReached.at) ? reading.limitReached : null,
+    limitReached: reading.limitReached && !isOver(reading.limitReached) ? reading.limitReached : null,
   };
 }
 

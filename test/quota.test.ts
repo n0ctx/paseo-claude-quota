@@ -227,7 +227,7 @@ test("a reading from a period that was cut short joins its account, and never co
       const [account, ...rest] = accounts(host(...readings));
       assert.deepEqual([account?.id, account?.windows.map((w) => w.usedPct), rest.length], ["chatgpt:X", [3], 0], `${observed}`);
       assert.deepEqual([account?.collectedAt, account?.sources.length, account?.limitReached], [at(-50), 1, null]);
-      assert.deepEqual(account?.reportedAt, { codex: NOW - 50 * 60_000, pi: 0 }, "a Pi session still finds its account");
+      assert.deepEqual(account?.reportedAt, { codex: NOW - 50 * 60_000, pi: Date.parse(at(observed)) }, "a Pi session still finds its account");
     }
     assert.deepEqual(shape(host(old), [host(old), host(named)]), alone, "from another host");
     assert.deepEqual(shape(host(named), [host(named), host(old)]), alone);
@@ -255,6 +255,31 @@ test("a late reply that names the user does not bring back the period that was c
   assert.deepEqual(shape(host(named, pi({ userKey: "u", windows: [week(5, -50, 7 * DAY - 60)] }))), [["chatgpt:X", [5], ["pi"]]], "the new period");
   // In the old period for longer than a reply lasts: the plugin cannot tell why, and the newest counts.
   assert.deepEqual(shape(host(named, pi({ userKey: "u", windows: [week(12, -20, 2000)] }))), [["chatgpt:X", [12], ["pi"]]]);
+});
+
+test("a limit left from before a switch of accounts does not bring the other account's numbers along", () => {
+  const named = codex({ windows: [early(3, -5), mini(early(10, -5))] });
+  const second = codex({ key: "Y", userKey: "w", windows: [week(50, -20, 4000)] });
+  for (const now of [NOW, NOW + 2001 * 60_000]) {
+    const seen = (...readings: Reading[]) => {
+      const own = host(...readings, pi({ windows: [week(55, -10, 4000), mini(week(80, -DAY, 2000))] }));
+      return (viewQuota(own, [own], now)[0]?.accounts ?? []).map(({ id, windows }) => [id, windows[0]?.usedPct]);
+    };
+    assert.deepEqual(seen(named), [["chatgpt:X", 3], ["chatgpt:pi:0", 55]]);
+    assert.deepEqual(seen(named, second), [["chatgpt:X", 3], ["chatgpt:Y", 55]]);
+  }
+});
+
+test("a refusal in the new period counts, also next to numbers from the one that was cut short", () => {
+  const refused = (observed: number, resets: number | null) => {
+    const limitReached = { at: at(observed), resetsAt: resets === null ? null : at(resets) };
+    const readings = [codex({ userKey: "u", windows: [early(3, -55)] }), pi({ userKey: "u", windows: [week(12, -DAY, 2000)], limitReached })];
+    return accounts(host(...readings)).map((account) => account.limitReached !== null);
+  };
+  assert.deepEqual(refused(-50, 250), [true]);
+  assert.deepEqual(refused(-50, 2000), [false], "it names the old reset");
+  assert.deepEqual(refused(-20, null), [true]);
+  assert.deepEqual(refused(-70, 230), [false], "from before the reset");
 });
 
 test("a reading that may be from another account than the one with the cut period stays separate", () => {
