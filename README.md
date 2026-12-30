@@ -47,7 +47,7 @@ The plugin reads these files on the host where the tools run:
 
 - Claude Code's `.claude.json`, for the account ID, organization and email, so one account's numbers do not appear under another.
 - The `env` section of Claude Code's user and project settings, to skip sessions that use an API key or another provider. The plugin checks the same settings in the session's environment variables. Keys and tokens there are only checked for being set. They are never used, saved or sent.
-- Paseo's `config.json`, for the Usage switch and the Claude providers' commands and environment, to tell whether the built-in Claude source is on. It is also read for a `CODEX_HOME` set there.
+- Paseo's `config.json`, for the Usage switch and the Claude providers' commands and environment, to tell whether the built-in Claude source is on. It is also read for the extra Claude, Codex and Pi accounts added in Paseo and the folders they use.
 - Paseo's `server-id`, so the app can name the host a reading came from.
 - Codex's session files from the last seven days, in `~/.codex/sessions` or `CODEX_HOME`. They also hold your conversations. The plugin keeps only the plan name, percentages, reset times, and a hash of the account and user IDs that tells accounts apart. It saves none of it: the numbers stay in memory.
 
@@ -83,7 +83,8 @@ The switch covers the Claude provider and any provider that extends it with its 
 - With several Paseo hosts, install the same version of the plugin on each one. The sidebar compares all of them and shows the newest reading of each limit, for hosts that use the same account. The comparison happens in the app: hosts send each other nothing. A host that goes offline usually still counts with its last reading until you restart the app. On a host with no Claude login, the sidebar shows the accounts of your other hosts, without the email if you turned it off on any connected host that has the account. The card in Paseo's Usage view still shows each host's own reading.
 - If you resume a Codex conversation after signing in to another ChatGPT account, its numbers are usually listed separately as "account unknown". They join the right account once that account starts a new conversation. Codex's files do not name the account that resumed one, so the plugin compares reset times. It cannot see the switch if the new account's current period began after the old account's last number, or less than 30 minutes before it. The numbers then count for the old account until the new one starts a conversation. If you use several accounts and OpenAI resets a limit ahead of time, the new numbers are also "account unknown" until you start a conversation.
 - In Paseo's Usage card, "Updated" is when the file was read. "Last collected" is the age that matters.
-- Not included: extra-usage balance, custom providers, and other subscriptions in Pi.
+- Extra Claude, Codex and Pi accounts added in Paseo are collected, unless they use an API key or another service. On versions of Paseo that cannot start such a Claude or Pi session with a collector, it opens as usual and is not collected.
+- Not included: extra-usage balance, providers of other kinds, and other subscriptions in Pi.
 
 ## After updating Paseo or Claude Code
 

@@ -4,6 +4,7 @@
 
 - The details say where each limit is heading: how much will be used by the reset, or when it runs out. This replaces the line that compared you with an even pace.
 - A notification tells you once at 80%, once at 95%, and when a weekly limit is likely to run out early. It is on by default, and you can turn it off in settings.
+- Works with Paseo 0.23. Sessions of an extra Claude, Codex or Pi account that you add in Paseo are collected too. Ones that use an API key or another service are not, because their replies bring no quota.
 - The line for an even pace now moves with the time between readings. It stops once the reading is old.
 
 ## 0.0.4
