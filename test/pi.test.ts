@@ -46,7 +46,9 @@ async function load() {
     send({ type: "response.completed", response: {} }, provider);
     await settle();
   };
-  return { data, send, settle, stream, respond, extension, reading: async () => (await readSavedReadings(data))[0] };
+  const headers = (values: Record<string, string>) => handlers.get("after_provider_response")!({ status: 429, headers: values }, { model: { provider: "openai-codex" } });
+  const request = () => assert.equal(handlers.get("before_provider_request")!({ payload: { input: "private" } }), undefined, "Pi would send this instead");
+  return { data, send, settle, stream, respond, headers, request, extension, reading: async () => (await readSavedReadings(data))[0] };
 }
 /** The shape OpenAI sent to Pi 1.11.0 on 2026-12-26. */
 const limits = (used_percent: number, change: object = {}, slot: object = {}) => ({
@@ -158,6 +160,58 @@ test("a limit of one account never shows on the account Pi switched to", async (
   assert.deepEqual(await cards(pi.data, codex("X", 3, 40), codex("Y", 54, 0)), { X: [3], Y: [55], "pi:0": [80] });
   await pi.stream(mini(20, 30));
   assert.deepEqual(await cards(pi.data, codex("X", 3, 40), codex("Y", 54, 0)), { X: [3], Y: [54], "pi:0": [20] });
+});
+
+test("numbers of a reply that failed or was stopped do not go to the user of the next one", async () => {
+  const respond = async (pi: Awaited<ReturnType<typeof load>>, between: () => void) => {
+    between();
+    pi.send(plan(5, 40));
+    pi.send({ type: "response.completed", response: { safety_identifier: "Y" } });
+    await pi.settle();
+    assert.deepEqual((await cards(pi.data))[`user:${createHash("sha256").update("Y").digest("hex")}`], [5]);
+  };
+  const http = await load();
+  await respond(http, () => {
+    http.headers({ ...header("codex", 100, 0), ...header("codex-mini", 100, 9) });
+    http.headers(header("codex", 5, 40));
+  });
+  const stopped = await load();
+  await respond(stopped, () => {
+    stopped.send(mini(80));
+    stopped.request();
+  });
+  const refused = await load();
+  await respond(refused, () => {
+    refused.send(mini(80));
+    refused.send({ type: "error", error: { type: "server_error" } });
+  });
+});
+
+test("limits that come apart in one reply have one time", async () => {
+  const pi = await load();
+  pi.send(plan(12));
+  await new Promise((resolve) => setTimeout(resolve, 3));
+  await pi.stream(mini(80));
+  const reading = await pi.reading();
+  assert.equal(new Set([...reading!.windows.map((w) => w.observedAt), reading!.completeAt]).size, 1);
+  assert.deepEqual(await cards(pi.data, codex("X", 11, 0)), { X: [12, 80] });
+});
+
+test("starts again when a reply cannot be of the account in the file", async () => {
+  const day = 24 * HOUR;
+  const five = (used: number, seconds: number) => limits(used, {}, { window_minutes: 300, reset_at: Math.floor(Date.now() / 1000) + seconds });
+  for (const [first, second, expected] of [
+    [plan(0, 40), plan(55), [55]], // This week had begun long before the first reply, although that one showed no use.
+    [five(20, HOUR), plan(55), [55]], // The limits of a plan come together.
+    [mini(70, 30), mini(20, 9), [20]],
+    [plan(12), limits(1, { plan_type: "plus" }), [1]],
+  ] as const) {
+    const pi = await load();
+    if (first !== undefined) await pi.stream({ ...first });
+    await pi.stream(limits(33, { limit_name: "codex_other" }, { reset_at: RESET + day }));
+    await pi.stream({ ...second });
+    assert.deepEqual(await cards(pi.data), { "pi:0": expected });
+  }
 });
 
 test("a refusal of one account never shows on the account Pi switched to", async () => {

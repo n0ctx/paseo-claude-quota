@@ -6,7 +6,7 @@
 - Codex sessions count when your Codex config gives OpenAI another name, for example to turn off websockets. Providers with their own address, key or headers still do not count.
 - Archived Codex sessions count too. Numbers of a short session that was archived right away used to be missed.
 - When OpenAI ends a period early, an older reading without an account no longer stays as an "Account unknown" card until its old reset time. It joins the account that was in that period. A reading that fits two accounts stays separate.
-- After you switch ChatGPT accounts in Pi, a limit on one model or a refusal of the first account no longer shows on the card of the second. When a reply does not say whose it is, its limits only join an account that they fit. Others are listed as "Account unknown", or left out until the next reply. Reopen Pi sessions to get the new collector.
+- After you switch ChatGPT accounts in Pi, a limit on one model or a refusal of the first account no longer shows on the card of the second. When a reply does not say whose it is, its limits only join an account that they fit. Others are listed as "Account unknown", or left out until the next reply. Two accounts of one person stay apart too, once their reset times differ. Reopen Pi sessions to get the new collector.
 - The settings say that Codex sessions outside Paseo are always read.
 - The switch for Paseo's built-in Claude usage is gone. Whether Paseo queries Anthropic is a choice to make in Paseo. If you had turned it off, it stays off: the plugin leaves your Claude command as it is. The README says how to change it by hand.
 

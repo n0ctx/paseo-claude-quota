@@ -1,4 +1,5 @@
 import {
+  areApart,
   combine,
   hasOpenWindow,
   isShort,
@@ -111,7 +112,9 @@ function ownerOf(reading: Reading, known: readonly Reading[], now: number): Owne
   if (key) return { id: `${subscription}:${key}`, inferred: false };
   const named = known.filter((other) => other.key);
   const sameUser = named.filter((other) => userKey && other.userKey === userKey && other.plan === reading.plan);
-  if (new Set(sameUser.map((other) => other.key)).size === 1) return { id: `${subscription}:${sameUser[0]!.key}`, inferred: false };
+  // The user may have one more account, which no harness has named.
+  const hasMore = known.some((other) => !other.key && other.userKey === userKey && other.plan === reading.plan && sameUser.some((each) => areApart(other, each)));
+  if (!hasMore && new Set(sameUser.map((other) => other.key)).size === 1) return { id: `${subscription}:${sameUser[0]!.key}`, inferred: false };
   const possible = sameUser.length > 0 ? sameUser : userKey ? named.filter((other) => !other.userKey) : known;
   const [match, ...others] = new Set(possible.filter((other) => looksSame(reading, other, now)).map((other) => ownerOf(other, known, now)!.id));
   if (match && others.length === 0) return { id: match, inferred: true };
@@ -154,7 +157,7 @@ function groupAccounts(subscription: Subscription, own: HostReadings, hosts: Hos
 
 const newestFirst = (a: Group, b: Group) => lastSeen(b.account) - lastSeen(a.account);
 /** Nothing but limits on one model, from a reply that did not say whose they are. */
-const isLeftover = ({ account }: Group) => !canPin(account) && account.windows.length > 0 && account.windows.every(({ scope }) => scope !== null);
+export const isLeftover = (account: Account) => !canPin(account) && account.windows.length > 0 && account.windows.every(({ scope }) => scope !== null);
 type Found = Omit<Section, "subscription" | "pinned">;
 
 /** For a harness that says who is signed in: that account, then others with an open window. */
@@ -173,7 +176,7 @@ function signedInSection(groups: Group[]): Found {
 
 /** For harnesses that do not: the account used last, on this host if it has any. */
 function newestSection(groups: Group[]): Found {
-  const known = groups.filter(({ account }) => hasData(account)).sort((a, b) => Number(isLeftover(a)) - Number(isLeftover(b)) || newestFirst(a, b));
+  const known = groups.filter(({ account }) => hasData(account)).sort((a, b) => Number(isLeftover(a.account)) - Number(isLeftover(b.account)) || newestFirst(a, b));
   const own = known.filter((group) => group.own);
   const isOpen = ({ account }: Group) => hasOpenWindow(account) || account.limitReached !== null;
   // What this host knew before a reset says less than what another host knows now.

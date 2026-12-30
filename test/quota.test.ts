@@ -198,7 +198,7 @@ const accounts = (own: HostReadings, all?: HostReadings[], pinned?: Parameters<t
 test("a user ID joins Pi to the user's only account, and never to another user's", () => {
   const named = codex({ userKey: "u", windows: [week(40, -300)] });
   const inferred = (...readings: Reading[]) => accounts(host(...readings)).map(({ id, sources }) => [id, sources[0]?.inferred]);
-  assert.deepEqual(inferred(named, pi({ userKey: "u", windows: [week(55, -1, 9000)] })), [["chatgpt:X", false]], "whatever the reset says");
+  assert.deepEqual(inferred(named, pi({ userKey: "u", windows: [week(55, -1, 7 * DAY - 100)] })), [["chatgpt:X", false]], "a week that Codex has not seen yet");
   assert.deepEqual(inferred(named, pi({ windows: [week(55, -1)] })), [["chatgpt:X", true]]);
   assert.deepEqual(inferred(named, pi({ userKey: "v", windows: [week(55, -1)] })), [["chatgpt:user:v", false], ["chatgpt:X", false]], "the same reset does not join two people");
   // One person with two workspaces: only the reset time tells them apart.
@@ -238,6 +238,17 @@ test("a reading from a period that was cut short joins its account, and never co
   assert.deepEqual(shape(host(codex({ windows: [early(0, -1)] }), pi({ windows: [week(12, -DAY, 2000)] }))), [["chatgpt:X", [0], ["codex"]]], "nothing used since");
 });
 
+test("a second account of one person stays apart, also while no harness has named it", () => {
+  const named = codex({ userKey: "u", windows: [week(3, -60, 5000)] });
+  const ids = (...windows: SavedWindow[]) => shape(host(named, pi({ userKey: "u", windows }))).map(([id, used]) => [id, used]);
+  assert.deepEqual(ids(week(55, -5, 2000), mini(week(80, -5, 3000))), [["chatgpt:user:u", [55, 80]], ["chatgpt:X", [3]]]);
+  assert.deepEqual(ids(week(55, -5, 2000), mini(week(80, -9, 3000))), [["chatgpt:user:u", [55, 80]], ["chatgpt:X", [3]]], "so nothing says whose the limit on one model is");
+  // The same account: before, in, and after the week that Codex saw.
+  for (const [used, observed, resets] of [[90, -8 * DAY, 5000 - 8 * DAY], [4, -5, 5000], [1, -5, 7 * DAY - 30], [0, -5, 7 * DAY - 5]] as const) {
+    assert.deepEqual(ids(week(used, observed, resets), mini(week(80, -9, 3000))).map(([id]) => id), ["chatgpt:X"], `${resets}`);
+  }
+});
+
 test("an old reading does not come back when the period that was cut short would have ended", () => {
   const named = codex({ windows: [early(3, -50)] });
   const old = [week(12, -DAY, 2000)];
@@ -253,8 +264,8 @@ test("a late reply that names the user does not bring back the period that was c
   const named = codex({ userKey: "u", windows: [early(3, -55)] });
   assert.deepEqual(shape(host(named, pi({ userKey: "u", windows: [week(12, -50, 2000)] }))), [["chatgpt:X", [3], ["codex"]]]);
   assert.deepEqual(shape(host(named, pi({ userKey: "u", windows: [week(5, -50, 7 * DAY - 60)] }))), [["chatgpt:X", [5], ["pi"]]], "the new period");
-  // In the old period for longer than a reply lasts: the plugin cannot tell why, and the newest counts.
-  assert.deepEqual(shape(host(named, pi({ userKey: "u", windows: [week(12, -20, 2000)] }))), [["chatgpt:X", [12], ["pi"]]]);
+  // In the old period for longer than a reply lasts, so it is another account of the same person.
+  assert.deepEqual(shape(host(named, pi({ userKey: "u", windows: [week(12, -20, 2000)] }))), [["chatgpt:user:u", [12], ["pi"]], ["chatgpt:X", [3], ["codex"]]]);
 });
 
 test("a limit left from before a switch of accounts does not bring the other account's numbers along", () => {

@@ -10,7 +10,7 @@ import {
 } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 import { combine, type Account, type Harness, type Subscription } from "../shared/quota.ts";
-import { viewQuota, type HostReadings } from "../shared/view.ts";
+import { isLeftover, viewQuota, type HostReadings } from "../shared/view.ts";
 
 export const PRODUCTS: Record<Subscription, { name: string; noData: string; formatChanged: string }> = {
   claude: {
@@ -56,7 +56,7 @@ export function chatgptSessionAccount(
   if (scope.provider === "codex") return codexAccount ? accounts.find(({ key }) => key === codexAccount) : undefined;
   if (scope.provider === "pi" && scope.model?.startsWith("openai-codex/")) {
     const byPi = accounts.filter(({ reportedAt }) => reportedAt.pi !== undefined);
-    return byPi.sort((a, b) => b.reportedAt.pi! - a.reportedAt.pi!)[0];
+    return byPi.sort((a, b) => Number(isLeftover(a)) - Number(isLeftover(b)) || b.reportedAt.pi! - a.reportedAt.pi!)[0];
   }
   return undefined;
 }

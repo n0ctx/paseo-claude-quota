@@ -362,6 +362,20 @@ export function looksSame(unnamed: Reading, named: Reading, now: number): boolea
 }
 
 /**
+ * Whether two replies show two accounts: each was seen in a period of its own after the other one's
+ * had begun. One account would have moved on.
+ */
+export const areApart = (a: Reading, b: Reading): boolean =>
+  a.windows.some((window) =>
+    b.windows.some((other) => {
+      if (window.id !== other.id || !window.usedPct || !other.usedPct || sameReset(window.resetsAt, other.resetsAt)) return false;
+      const isAfterStart = (seen: SavedWindow, { resetsAt, durationSeconds }: SavedWindow) =>
+        durationSeconds !== null && time(seen.observedAt) > time(resetsAt) - durationSeconds * 1000 + LATE_BY_MS;
+      return isAfterStart(window, other) && isAfterStart(other, window);
+    }),
+  );
+
+/**
  * What a reply still says about its account, given the other readings of that account. A limit whose
  * period was cut short is over. With one of the whole plan, so is all else in the reply, unless the
  * account is still in the same period.

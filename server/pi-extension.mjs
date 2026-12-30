@@ -27,14 +27,16 @@ export default function observeQuota(pi) {
       queue = queue.then(() => locked(dataDir, () => store(dataDir, update, userKey))).catch(() => {});
     };
     let held = [];
+    let heldAt;
     let timer;
     const release = (userKey) => {
       clearTimeout(timer);
-      if (held.length > 0) save(joined(held), userKey);
+      if (held.length > 0) save(joined(held, heldAt), userKey);
       held = [];
     };
     const hold = (update) => {
       held.push(update);
+      heldAt = new Date().toISOString();
       clearTimeout(timer);
       timer = setTimeout(release, HOLD_MS, null);
       timer.unref?.();
@@ -45,8 +47,8 @@ export default function observeQuota(pi) {
         if (data?.type === "codex.rate_limits") return hold(fromEvent(data));
         if (data?.type === "error") {
           const refusal = fromError(data);
-          if (refusal) save(refusal, null);
-          return;
+          if (refusal) hold(refusal);
+          return release(null);
         }
         if (held.length === 0 || !data?.response) return;
         // The person, not the login: OpenAI puts it in each reply. The response also repeats private
@@ -62,12 +64,17 @@ export default function observeQuota(pi) {
     pi.on("after_provider_response", ({ headers }, context) => {
       try {
         if (!PROVIDERS.includes(context?.model?.provider)) return;
+        // Those of a reply that failed. This one can be on another login.
+        release(null);
         for (const update of fromHeaders(headers ?? {})) hold(update);
       } catch {
         // Never let collection affect the session.
       }
     });
     pi.on("session_shutdown", () => release(null));
+    // A reply that was stopped can have left numbers. The request is not read, and nothing is
+    // returned, because that would replace it.
+    pi.on("before_provider_request", () => release(null));
   } catch {
     // A Pi without these events runs as usual.
   }
@@ -75,23 +82,30 @@ export default function observeQuota(pi) {
 
 const iso = (seconds) => new Date(seconds * 1000).toISOString();
 
-/** One reply can bring each limit apart. They are saved together, because they are of one account. */
-const joined = (updates) => ({
-  plan: updates.findLast(({ plan }) => plan)?.plan,
-  windows: Object.assign({}, ...updates.map(({ windows }) => windows)),
-  completeAt: updates.findLast(({ completeAt }) => completeAt)?.completeAt ?? null,
-  unreadable: updates.every(({ unreadable }) => unreadable),
-  limitReached: updates.findLast(({ limitReached }) => limitReached)?.limitReached ?? null,
-});
+/**
+ * One reply can bring each limit apart. They get one time, which tells the plugin that they are of
+ * one account. It also has to be the one of the whole list: a later one would say that these are gone.
+ */
+function joined(updates, at) {
+  const windows = Object.entries(Object.assign({}, ...updates.map((update) => update.windows)));
+  const refusal = updates.findLast((update) => update.refusal)?.refusal;
+  return {
+    plan: updates.findLast(({ plan }) => plan)?.plan,
+    windows: Object.fromEntries(windows.map(([id, window]) => [id, { ...window, observedAt: at }])),
+    completeAt: updates.some(({ isComplete }) => isComplete) ? at : null,
+    unreadable: updates.every(({ unreadable }) => unreadable),
+    limitReached: refusal ? { at, ...refusal } : null,
+  };
+}
 
-function toWindows(limit, slots, observedAt) {
+function toWindows(limit, slots) {
   const windows = {};
   for (const slot of slots) {
     const { used_percent: used, window_minutes: minutes, reset_at: reset } = slot ?? {};
     if (![used, minutes, reset].every(Number.isFinite) || used < 0 || minutes <= 0) continue;
     // Seconds. A larger number is another unit, and makes a date the plugin cannot read back.
     if (reset * 1000 <= Date.now() || reset > 1e11) continue;
-    windows[`${limit}:${minutes}`] = { usedPct: used, resetsAt: iso(reset), observedAt };
+    windows[`${limit}:${minutes}`] = { usedPct: used, resetsAt: iso(reset) };
   }
   return windows;
 }
@@ -99,25 +113,21 @@ function toWindows(limit, slots, observedAt) {
 const limitId = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 60);
 
 function fromEvent({ plan_type: plan, metered_limit_name, limit_name, rate_limits: limits }) {
-  const now = new Date().toISOString();
-  const update = fromSlots(limitId(metered_limit_name ?? limit_name ?? "codex"), [limits?.primary, limits?.secondary], now);
-  if (limits?.limit_reached === true) update.limitReached = { at: now, resetsAt: null };
-  return { ...update, plan };
+  const update = fromSlots(limitId(metered_limit_name ?? limit_name ?? "codex"), [limits?.primary, limits?.secondary]);
+  return { ...update, plan, refusal: limits?.limit_reached === true ? { resetsAt: null } : null };
 }
 
-function fromSlots(limit, slots, now) {
-  const windows = toWindows(limit, slots, now);
-  // A plan's own limits come together, so one that is missing is gone. The time is the one in the
-  // windows: a later one would say that these are gone too.
+function fromSlots(limit, slots) {
+  const windows = toWindows(limit, slots);
   const count = Object.keys(windows).length;
-  const completeAt = limit === "codex" && count > 0 && count === slots.filter(Boolean).length ? now : null;
+  // A plan's own limits come together, so one that is missing is gone.
+  const isComplete = limit === "codex" && count > 0 && count === slots.filter(Boolean).length;
   // An account can have no limits at all. Only a limit in another shape means the format changed.
-  return { windows, completeAt, unreadable: slots.some(Boolean) && count === 0, limitReached: null };
+  return { windows, isComplete, unreadable: slots.some(Boolean) && count === 0 };
 }
 
 /** One update for each limit: "x-codex-…" for the plan, "x-codex-mini-…" for one model. */
 function fromHeaders(headers) {
-  const now = new Date().toISOString();
   const names = Object.keys(headers).flatMap((name) => /^x-(codex.*)-primary-used-percent$/i.exec(name)?.[1] ?? []);
   const values = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]));
   return names.map((name) => {
@@ -130,7 +140,7 @@ function fromHeaders(headers) {
     };
     const slots = [slot("primary"), slot("secondary")];
     // An absent second limit has no headers, so it does not show that the list is complete.
-    return { ...fromSlots(limitId(name), slots, now), completeAt: null, plan: values["x-codex-plan-type"] };
+    return { ...fromSlots(limitId(name), slots), isComplete: false, plan: values["x-codex-plan-type"] };
   });
 }
 
@@ -138,7 +148,7 @@ function fromError(data) {
   const error = data.error ?? data;
   if ((error.type ?? error.code) !== "usage_limit_reached" && error.code !== "usage_limit_reached") return null;
   const resetsAt = error.resets_at > 0 && error.resets_at <= 1e11 ? iso(error.resets_at) : null;
-  return { plan: error.plan_type, windows: {}, unreadable: false, limitReached: { at: new Date().toISOString(), resetsAt } };
+  return { plan: error.plan_type, windows: {}, unreadable: false, refusal: { resetsAt } };
 }
 
 /** One Pi at a time, or two that save at once would lose what one of them read. */
