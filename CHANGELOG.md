@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.5
+
+- The line for an even pace now moves with the time between readings. It stops once the reading is old.
+
 ## 0.0.4
 
 - A thin line on each bar marks an even pace, and the details say how far you are ahead of it or behind.

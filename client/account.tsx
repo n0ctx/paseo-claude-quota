@@ -91,10 +91,11 @@ function WindowSection({
   const language = useMessages();
   const { t } = language;
   const { usedPct } = window;
-  const passed = timeShare(window);
+  const staleAfterMs = STALE_AFTER_MS[display.staleAfter];
+  const passed = timeShare(window, now, staleAfterMs);
   const { sm = 13, lg = 17 } = theme.fontSize ?? {};
   const { foreground, foregroundMuted, statusWarning, statusDanger } = theme.colors;
-  const old = window.observedAt < (collectedAt ?? "") && isStale(window.observedAt, now, STALE_AFTER_MS[display.staleAfter]);
+  const old = window.observedAt < (collectedAt ?? "") && isStale(window.observedAt, now, staleAfterMs);
   return (
     <View style={{ gap: 7 }}>
       <View style={{ flexDirection: "row", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>

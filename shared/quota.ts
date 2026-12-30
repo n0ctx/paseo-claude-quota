@@ -210,12 +210,16 @@ function sourcesOf(placed: { window: QuotaWindow; reading: HostedReading }[]): S
 }
 
 /**
- * The share of a limit's period that had passed when its number was collected. Null when there is
- * nothing to compare: a limit without use may not have started, and one that is used up is over.
+ * The share of a limit's period that has passed. It stops once the number is stale, because more may
+ * have been used since. Null when there is nothing to compare: a limit without use may not have
+ * started, and one that is used up is over.
  */
-export function timeShare({ usedPct, resetsAt, durationSeconds, observedAt }: QuotaWindow): number | null {
+export function timeShare({ usedPct, resetsAt, durationSeconds, observedAt }: QuotaWindow, now: number, staleAfterMs: number): number | null {
   if (!usedPct || usedPct >= 100 || resetsAt === null || durationSeconds === null) return null;
-  const left = (time(resetsAt) - time(observedAt)) / (durationSeconds * 1000);
+  const collected = time(observedAt);
+  // Another host's clock may be ahead of this one.
+  const at = Math.max(collected, Math.min(now, collected + staleAfterMs));
+  const left = (time(resetsAt) - at) / (durationSeconds * 1000);
   return Math.min(100, Math.max(0, 100 * (1 - left)));
 }
 

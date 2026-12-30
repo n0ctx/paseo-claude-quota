@@ -257,13 +257,17 @@ test("a used-up limit on one model is not the whole plan's", () => {
   assert.equal(account?.windows[1]?.usedPct, null);
 });
 
-test("an even pace is measured when the number was collected", () => {
-  const share = (window: SavedWindow) => {
-    const passed = timeShare(accounts(host(claude({ windows: [window] })))[0]!.windows[0]!);
+test("an even pace moves with the time until the number is stale", () => {
+  const share = (window: SavedWindow, now = NOW) => {
+    const passed = timeShare(accounts(host(claude({ windows: [window] })))[0]!.windows[0]!, now, 60 * 60_000);
     return passed === null ? null : Math.round(passed);
   };
   assert.equal(share(five(40, 0, 150)), 50);
-  assert.equal(share(five(40, -60, 150)), 30, "not now, when more may have been used");
+  assert.equal(share(five(40, -30, 150)), 50, "now, not when the number was collected");
+  assert.equal(share(five(40, 0, 150), NOW + 30 * 60_000), 60, "it moves without a new number");
+  assert.equal(share(five(40, -60, 150)), 50, "still moving at the limit");
+  assert.equal(share(five(40, -120, 150)), 30, "stopped an hour after the number, when more may have been used");
+  assert.equal(share(five(40, 30, 150)), 60, "a number from a host whose clock is ahead");
   assert.deepEqual([share(five(0, 0, 150)), share(five(100, 0, 150)), share(five(40, -60, -1))], [null, null, null]);
   assert.equal(share({ ...five(40, 0, 150), durationSeconds: null }), null);
   assert.equal(share(five(40, 0, 400)), 0, "a reset further away than the period is long");

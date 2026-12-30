@@ -25,6 +25,7 @@ function RowMeter({
 }) {
   const { t } = useMessages();
   const { usedPct } = window;
+  const passed = timeShare(window, now, STALE_AFTER_MS[display.staleAfter]);
   const text = { fontSize: 11, lineHeight: 14, fontVariant: ["tabular-nums" as const] };
   return (
     <View style={{ minWidth: 46, gap: 3 }}>
@@ -34,7 +35,7 @@ function RowMeter({
           {formatRowValue(usedPct, window.resetsAt, now, display.measure)}
         </Text>
       </View>
-      <Meter usedPct={usedPct} timeShare={timeShare(window)} measure={display.measure} height={3} theme={theme} />
+      <Meter usedPct={usedPct} timeShare={passed} measure={display.measure} height={3} theme={theme} />
     </View>
   );
 }
