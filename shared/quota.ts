@@ -261,16 +261,15 @@ export function forecast(window: QuotaWindow, now: number): Forecast | null {
   return { verdict, usedPct: atReset, runsOutAt };
 }
 
-/** The later one, unless it only repeats a number from before the other was seen in the same period. */
+/** The later one, unless it only repeats a number from before the other was seen, in the same period or a newer one. */
 function supersedes(a: SavedWindow, b: SavedWindow): boolean {
   if (time(a.observedAt) <= time(b.observedAt)) return outdated(b, a);
   return !outdated(a, b);
 }
 
 const outdated = (later: SavedWindow, earlier: SavedWindow) =>
-  later.usedPct < earlier.usedPct &&
-  sameReset(later.resetsAt, earlier.resetsAt) &&
-  time(later.since ?? later.observedAt) < time(earlier.observedAt);
+  time(later.since ?? later.observedAt) < time(earlier.observedAt) &&
+  (sameReset(later.resetsAt, earlier.resetsAt) ? later.usedPct < earlier.usedPct : time(later.resetsAt) < time(earlier.resetsAt));
 
 const harnessesOf = (readings: Reading[]) => HARNESSES.filter((harness) => readings.some((r) => r.harness === harness));
 

@@ -74,6 +74,21 @@ test("an old number written again does not replace a newer one, but a real drop 
   assert.deepEqual(await used(s.home), { [key("a")]: [3] });
 });
 
+test("a session that writes its old number again does not hide what Pi or another session saw since", async () => {
+  for (const began of [600, -WEEK + 100]) {
+    const s = setup();
+    // The week that is over ends early, or on time.
+    const [old, fresh] = began === 600 ? [slot(14), since(600, 3)] : [since(300 - WEEK, 14), since(320, 3)];
+    s.write("a", meta(0), count(1, old), count(1700, old));
+    const [codex] = await read(s.home);
+    const window = { ...codex!.windows[0]!, usedPct: 3, resetsAt: new Date(fresh.resets_at * 1000).toISOString(), observedAt: at(1200), since: undefined };
+    const pi = { ...codex!, harness: "pi" as const, key: null, windows: [window] };
+    assert.deepEqual(combine("a", [codex!, pi], START + 1_800_000).windows.map((w) => w.usedPct), [3]);
+    s.write("b", meta(1100), count(1200, fresh));
+    assert.deepEqual(await used(s.home), { [key("a")]: [3] }, "Codex alone");
+  }
+});
+
 test("numbers from an earlier period do not come back when a session writes them again", async () => {
   const s = setup();
   s.write("a", meta(0), count(1, slot(95, RESET - 86_400)), count(20, slot(95, RESET - 86_400)));

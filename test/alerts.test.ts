@@ -254,6 +254,21 @@ test("names the account only when there are several and the email may show", asy
   assert.doesNotMatch(await bodyOf({ ...host(reading(90), second), showEmail: false }), /@/);
 });
 
+test("a number that Codex wrote again after an early reset brings no alert", async () => {
+  const own = (usedPct: number, resetsAt: number, seenAt: number, since = seenAt, harness: Reading["harness"] = "codex"): Reading => ({
+    ...reading(0), subscription: "chatgpt", harness, key: harness === "pi" ? null : "X", userKey: "u", label: "", plan: "ChatGPT Pro", signedIn: false,
+    windows: [{ id: "codex:10080", durationSeconds: 604_800, scope: null, usedPct, resetsAt: iso(resetsAt), observedAt: iso(seenAt), since: iso(since), replaced: null }],
+  });
+  const [oldReset, newReset, first] = [NOW + 2 * HOUR, NOW + 7 * DAY - HOUR, NOW - 5 * HOUR];
+  const { check } = start({ reset: { on: true } });
+  assert.deepEqual(await check(host(own(85, oldReset, first)), first), ["ChatGPT · Weekly: 85% used"]);
+  const pi = own(3, newReset, NOW - HOUR / 2, undefined, "pi");
+  assert.deepEqual(await check(host(own(85, oldReset, first), pi), NOW - HOUR / 2), []);
+  const again = host(own(85, oldReset, NOW, first), pi);
+  assert.deepEqual(await check(again), [], "it was said before");
+  assert.deepEqual(await check(again, oldReset + 1000), [], "that period was over before");
+});
+
 test("a period that was cut short brings no alert from an old reading without an account", async () => {
   const week = (usedPct: number, resetsAt: number, age: number, replaced: { usedPct: number; resetsAt: string } | null = null) =>
     ({ id: "codex:10080", durationSeconds: 604_800, scope: null, usedPct, resetsAt: iso(resetsAt), observedAt: iso(NOW - age), replaced });

@@ -209,6 +209,26 @@ test("a user ID joins Pi to the user's only account, and never to another user's
   assert.deepEqual(inferred(codex({ windows: [week(40, -300)] }), pi({ userKey: "u", windows: [week(55, -1)] })), [["chatgpt:X", true]]);
 });
 
+test("a number that Codex wrote again never hides a newer period", () => {
+  const repeated = (usedPct: number, observed: number, first: number, resets: number): SavedWindow => ({ ...week(usedPct, observed, resets), since: at(first) });
+  const shown = (a: SavedWindow, b: SavedWindow, now = NOW) => {
+    const readings = [codex({ userKey: "u", windows: [a] }), pi({ userKey: "u", windows: [b] })] as const;
+    const [one, other] = [combine("a", [...readings], now), combine("a", [readings[1], readings[0]], now)];
+    assert.deepEqual(one.windows, other.windows, "in any order");
+    return [one.windows[0]?.usedPct, one.collectedAt];
+  };
+  const early = week(3, -30, 7 * DAY - 60);
+  assert.deepEqual(shown(repeated(14, -1, -300, 5000), early), [3, at(-30)], "after an early reset");
+  assert.deepEqual(shown(repeated(14, -1, -300, -60), early), [3, at(-30)], "after a normal one");
+  assert.deepEqual(shown(repeated(14, -1, -300, 5000), week(0, -30, 7 * DAY - 30)), [0, at(-30)], "not used yet");
+  assert.deepEqual(shown(repeated(10, -1, -300, 5000), week(15, -60, 5000)), [15, at(-60)], "in one period");
+  // Numbers that are new since, and a repeat of the newer period itself.
+  assert.deepEqual(shown(repeated(14, -1, -1, 5000), early), [14, at(-1)], "a reset that the vendor moved forward");
+  assert.deepEqual(shown(repeated(14, -1, -20, 5000), early), [14, at(-1)], "also when it is written again");
+  assert.deepEqual(shown(repeated(3, -1, -50, 7 * DAY - 60), week(14, -30, 5000)), [3, at(-1)], "a late number of the old period");
+  assert.deepEqual(shown(week(14, -1, 5000), early), [14, at(-1)], "nothing says that it is old");
+});
+
 /** A week that began an hour ago, after the vendor cut one short that would have ended at 2000. */
 const early = (usedPct: number, observed: number, resets = 7 * DAY - 60, replaced = { usedPct: 14, resetsAt: at(2000) }): SavedWindow =>
   ({ ...week(usedPct, observed, resets), replaced });
