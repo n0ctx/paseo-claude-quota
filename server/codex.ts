@@ -3,6 +3,7 @@ import path from "node:path";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
 import { z } from "zod";
 import { replacedBy, sameReset, type Reading, type SavedWindow } from "../shared/quota.ts";
+import { readModelProviders } from "./codex-config.ts";
 import { chatgptPlan, chatgptWindow } from "./store.ts";
 
 /** A weekly limit cannot be open in a file untouched for longer. */
@@ -99,13 +100,18 @@ interface Known {
  * files are the record.
  */
 export class CodexQuota {
+  /** By `idOf`, because archiving a session moves its file. */
   private readonly sessions = new Map<string, Session>();
+  /** What each home's `config.toml` says about each model provider it names. */
+  private readonly providers = new Map<string, Map<string, boolean>>();
+  /** Whether everything known has to be worked out again from the files. */
+  private outdated = false;
   private readonly known = new Map<string, Known>();
   private readonly listeners = new Set<() => void>();
   private queue: Promise<void> = Promise.resolve();
   private ignoreBefore = 0;
   private recent: readonly SessionFile[] = [];
-  /** Whether a sessions folder is there but could not be read. */
+  /** Whether a folder with sessions is there but could not be read. */
   failed = false;
   /** Whether the first scan is over. Before that, a missing number says nothing. */
   scanned = false;
@@ -113,10 +119,14 @@ export class CodexQuota {
   /** Reads the sessions of the last week, or what was added to them since. */
   async scan(homes: readonly string[], now = Date.now()): Promise<void> {
     await this.enqueue(async () => {
-      const readable = await Promise.all(homes.map((home) => readdir(sessionsDir(home)).then(() => true, isMissing)));
+      const readable = await Promise.all(homes.flatMap(sessionsDirs).map((directory) => readdir(directory).then(() => true, isMissing)));
       this.failed = readable.includes(false);
+      for (const home of homes) await this.readProviders(home);
       const found = (await Promise.all(homes.map((home) => recentFiles(home, now)))).flat();
-      this.recent = found.sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, MAX_FILES);
+      found.sort((a, b) => b.modifiedAt - a.modifiedAt);
+      // Two copies of a session would each start it over, so only the newer one counts.
+      const ids = new Set<string>();
+      this.recent = found.filter((each) => !ids.has(idOf(each)) && ids.add(idOf(each))).slice(0, MAX_FILES);
       await this.read(this.recent);
     }).finally(() => (this.scanned = true));
   }
@@ -180,6 +190,19 @@ export class CodexQuota {
     return sessions.some(({ movedAt }) => movedAt && Date.parse(movedAt) > createdAt) ? null : (newest?.account ?? null);
   }
 
+  /**
+   * A provider that is gone keeps its last meaning, because sessions that are open go on using it.
+   * With any other change, sessions may count that did not before, or the other way round.
+   */
+  private async readProviders(home: string): Promise<void> {
+    const known = this.providers.get(home) ?? new Map<string, boolean>();
+    this.providers.set(home, known);
+    for (const [name, isOpenAi] of await readModelProviders(home)) {
+      if ((known.get(name) ?? false) !== isOpenAi) this.outdated = true;
+      known.set(name, isOpenAi);
+    }
+  }
+
   private enqueue(work: () => Promise<void>): Promise<void> {
     const next = this.queue.then(work);
     this.queue = next.catch(() => {});
@@ -192,32 +215,38 @@ export class CodexQuota {
 
   private async read(files: readonly SessionFile[]): Promise<void> {
     const observations: Observation[] = [];
+    const { outdated } = this;
+    if (outdated) this.sessions.clear();
+    this.outdated = false;
     for (const { file, home } of files) {
       try {
         // Not spread into one call: a long session has more of them than a call can take.
         for (const observation of await this.readFile(file, home)) observations.push(observation);
       } catch (error) {
-        // Codex may have moved the file to its archive. A path would name the user, so leave it out.
+        // Codex may have just moved the file to its archive. A path would name the user, so leave it out.
         if (!isMissing(error)) console.error("Could not read a Codex session file", (error as Error).name);
       }
     }
+    // Only now, so that nothing seems to be gone while the files are read.
+    if (outdated) this.known.clear();
     observations.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const others = new Map([...new Set(observations.map(({ session }) => session))].map((session) => [session, this.othersOf(session)]));
     for (const observation of observations) this.apply(observation, others.get(observation.session)!);
     this.scanned = true;
-    if (observations.length > 0) this.notify();
+    if (observations.length > 0 || outdated) this.notify();
   }
 
   private async readFile(file: string, home: string): Promise<Observation[]> {
     const size = await sizeOf(file);
-    let session = this.sessions.get(file);
+    const id = idOf({ file, home });
+    let session = this.sessions.get(id);
     if (session && size === session.offset) return [];
     // A shorter file was replaced, so nothing known about it holds.
     if (!session || size < session.offset) {
       const first = await firstLine(file, size);
       if (!first) return [];
-      session = startSession(home, first);
-      this.sessions.set(file, session);
+      session = startSession(home, first, this.providers.get(home));
+      this.sessions.set(id, session);
     }
     if (!session.meta) {
       session.offset = size;
@@ -367,13 +396,13 @@ const repeats = (last: Observation | undefined, next: Observation) =>
   last.plan === next.plan &&
   last.complete === next.complete;
 
-function startSession(home: string, line: Buffer): Session {
+function startSession(home: string, line: Buffer, providers: ReadonlyMap<string, boolean> | undefined): Session {
   const session: Session = { home, meta: null, offset: 0, own: true, refused: false, movedAt: null, last: new Map() };
   const parsed = metaSchema.safeParse(parse(line)?.payload);
   if (!parsed.success) return session;
   const { id, timestamp, model_provider: provider, creator_account_id: account, creator_user_id: user } = parsed.data;
-  // Another provider can send the same fields about an account of its own.
-  if (provider && provider !== "openai") return session;
+  // Another provider can send the same fields about an account of its own, and the name says nothing.
+  if (provider && provider !== "openai" && !providers?.get(provider)) return session;
   session.meta = {
     id,
     createdAt: Date.parse(timestamp),
@@ -461,9 +490,12 @@ async function sizeOf(file: string): Promise<number> {
 
 const isMissing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const isSession = (name: string) => /(?:^|[\\/])rollout-[^\\/]+\.jsonl$/.test(name);
-const sessionsDir = (home: string) => path.join(home, "sessions");
+/** The archive comes last, so that a file that moves there during a scan is not missed. */
+const sessionsDirs = (home: string) => [path.join(home, "sessions"), path.join(home, "archived_sessions")];
+/** A session file keeps its name wherever it is. */
+const idOf = ({ file, home }: SessionFile) => path.join(home, path.basename(file));
 
-/** Codex sorts its sessions into year, month and day. */
+/** Codex sorts its sessions into year, month and day, and puts archived ones into one folder. */
 const MAX_DEPTH = 4;
 
 /** One folder at a time, so that one which cannot be read does not hide the others. */
@@ -480,7 +512,8 @@ async function sessionFiles(directory: string, depth = 0): Promise<string[]> {
 }
 
 async function recentFiles(home: string, now: number) {
-  const names = await sessionFiles(sessionsDir(home));
+  const names: string[] = [];
+  for (const directory of sessionsDirs(home)) names.push(...(await sessionFiles(directory)));
   const files = await Promise.all(
     names.map(async (file) => {
       const info = await stat(file).catch(() => null);

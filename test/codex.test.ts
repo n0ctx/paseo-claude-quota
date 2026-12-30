@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { appendFileSync, chmodSync, closeSync, mkdirSync, mkdtempSync, openSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, renameSync, rmSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
+import { modelProviders } from "../server/codex-config.ts";
 import { CodexQuota, watchCodex } from "../server/codex.ts";
 import { combine } from "../shared/quota.ts";
 
@@ -310,6 +311,155 @@ test("ignores other providers, chat that quotes the format, and old files", asyn
   utimesSync(s.file("c"), new Date(), new Date(Date.now() - 8 * 86_400_000));
   writeFileSync(path.join(s.home, "sessions", "notes.jsonl"), meta(0) + count(1, slot(10)));
   assert.deepEqual(await used(s.home), {});
+});
+
+/** OpenAI with the ChatGPT login under another name, as people write it to turn off websockets. */
+const HTTP = `
+model_provider = "openai-http"
+[model_providers.openai-http]
+name = "OpenAI"
+wire_api = "responses"
+requires_openai_auth = true
+supports_websockets = false
+`;
+const named = (second: number, change: object = {}) => meta(second, { model_provider: "openai-http", ...change });
+
+test("OpenAI under another name counts, by what the config of the same Codex home says", async () => {
+  const s = setup();
+  const config = (text: string) => writeFileSync(path.join(s.home, "config.toml"), text);
+  s.write("a", named(0), count(1, slot(10)));
+  assert.deepEqual(await used(s.home), {}, "no config");
+  config(HTTP);
+  assert.deepEqual(await used(s.home), { [key("a")]: [10] });
+  config(HTTP.replaceAll("openai-http", "renamed"));
+  assert.deepEqual(await used(s.home), {}, "nothing says what the old name meant");
+
+  const other = setup();
+  other.write("a", named(0, { creator_account_id: "b" }), count(1, slot(70)));
+  writeFileSync(path.join(other.home, "config.toml"), `${HTTP}base_url = "https://relay.example.invalid/v1"\n`);
+  config(HTTP);
+  const quota = new CodexQuota();
+  await quota.scan([s.home, other.home]);
+  assert.deepEqual(quota.readings().map((r) => r.key), [key("a")], "each home has names of its own");
+});
+
+test("only an entry that is OpenAI with the ChatGPT login counts", () => {
+  const counts = (toml: string) => modelProviders(toml).get("openai-http") ?? null;
+  const entry = (...lines: string[]) => counts(`${HTTP}${lines.join("\n")}`);
+  assert.equal(entry(), true);
+  assert.equal(entry('base_url = "https://chatgpt.com/backend-api/codex/" # the same place', "stream_max_retries = 3"), true);
+  for (const line of [
+    'base_url = "https://relay.example.invalid/v1"',
+    'base_url = "https://chatgpt.com.example.invalid/backend-api/codex"',
+    '"base_url" = "https://relay.example.invalid/v1"',
+    '"base\\u005furl" = "https://relay.example.invalid/v1"',
+    'base_url = """https://relay.example.invalid/v1"""',
+    'env_key = "KEY"',
+    'experimental_bearer_token = "private"',
+    'http_headers = { Authorization = "private" }',
+    'http_headers.Authorization = "private"',
+    '[model_providers.openai-http.auth]\ncommand = "print-token"',
+    '[ model_providers . "openai-http" . env_http_headers ]\nAuthorization = "KEY"',
+    "something_new = true",
+  ]) assert.equal(entry(line), false, line);
+  assert.equal(counts(HTTP.replace("requires_openai_auth = true", "")), false);
+  assert.equal(counts(HTTP.replace("requires_openai_auth = true", "requires_openai_auth = false")), false);
+  assert.equal(counts(HTTP.replace("requires_openai_auth = true", 'requires_openai_auth = "true"')), false);
+});
+
+test("finds the entries of a config however it is written, and trusts none of a broken one", () => {
+  const counts = (toml: string) => modelProviders(toml).get("openai-http") ?? null;
+  const rest = `
+notes = """
+[model_providers.openai-http]
+base_url = "https://relay.example.invalid" \\"""
+"""
+paths = ['C:\\x', "#", [1, 2.5], { model_providers = { openai-http = { env_key = "K" } } },
+] # a comment with "
+since = 1979-05-27 07:32:00.5-07:00
+face = "\\U0001F600"
+[projects."/tmp/a.b"]
+trust_level = "trusted"
+[[hooks]]
+command = 'say "hi"'
+`;
+  assert.equal(counts(rest + HTTP.replace(/.*\n.*\n/, "")), true);
+  assert.equal(counts(HTTP.replaceAll("\n", "\r\n")), true);
+  assert.equal(counts('model_providers.openai-http.requires_openai_auth = true'), true);
+  assert.equal(counts('[model_providers]\nopenai-http = { name = "OpenAI", requires_openai_auth = true }'), true);
+  assert.equal(counts('model_providers = { openai-http = { requires_openai_auth = true, base_url = "https://relay.example.invalid" } }'), false);
+  assert.equal(counts(`notes = """${HTTP}"""`), null, "only text");
+  assert.equal(counts(HTTP.replaceAll("\n", "\n# ")), null, "only a comment");
+  assert.equal(counts(`notes = '''${"x\n".repeat(300_000)}'''\n${HTTP}`), true, "a long text");
+  for (const broken of ['notes = "', "notes = ", "= 1", "[model_providers.openai-http", "a = [1", "a = {", "a b", "\u0000"]) {
+    assert.equal(counts(`${HTTP}\n${broken}`), null, broken);
+  }
+});
+
+test("sessions follow a change of the config while Paseo runs", async () => {
+  const s = setup();
+  const quota = new CodexQuota();
+  const config = (text: string) => writeFileSync(path.join(s.home, "config.toml"), text);
+  s.write("a", meta(0), count(1, slot(10)), count(5, slot(11)));
+  s.write("b", named(2), count(3, slot(20)), count(4, slot(21)));
+  const relay = `${HTTP}base_url = "https://relay.example.invalid/v1"\n`;
+  config(relay);
+  assert.deepEqual(await byKey(s.home, quota), { [key("a")]: [11] });
+  config(HTTP);
+  appendFileSync(s.file("b"), count(6, slot(22)));
+  assert.deepEqual(await byKey(s.home, quota), { [key("a")]: [22] });
+  for (const gone of ["", "broken = ["]) {
+    config(gone);
+    appendFileSync(s.file("b"), count(gone ? 8 : 7, slot(gone ? 24 : 23)));
+    assert.deepEqual(await byKey(s.home, quota), { [key("a")]: [gone ? 24 : 23] }, "an open session goes on with what it started with");
+  }
+  let shown: number | undefined;
+  quota.onChange(() => (shown = quota.readings()[0]?.windows[0]?.usedPct));
+  config(relay);
+  assert.deepEqual(await byKey(s.home, quota), { [key("a")]: [11] }, "the name now means another account");
+  assert.equal(shown, 11, "and that is said although no number came in");
+});
+
+test("a session counts from the archive, once, and its accounts stay apart", async () => {
+  const s = setup();
+  const archive = path.join(s.home, "archived_sessions");
+  const archived = (name: string) => path.join(archive, `rollout-${name}.jsonl`);
+  mkdirSync(archive);
+  const quota = new CodexQuota();
+  s.write("a", meta(0), count(1, since(-5000, 50)), count(2, since(-5000, 51)));
+  await read(s.home, quota);
+  const before = quota.readings();
+  let changes = 0;
+  quota.onChange(() => changes++);
+  renameSync(s.file("a"), archived("a"));
+  await quota.update();
+  assert.deepEqual(await read(s.home, quota), before);
+  assert.equal(changes, 0, "a move is no news");
+  assert.deepEqual(await read(s.home), before, "also after a restart");
+  // The archive holds the only session of the other account.
+  writeFileSync(archived("b"), meta(10, { creator_account_id: "b" }) + count(11, since(-90_000, 30)));
+  appendFileSync(archived("a"), count(20, since(-90_000, 31)));
+  const expected = { [key("a")]: [51], [key("b")]: [30], null: [31] };
+  assert.deepEqual(await byKey(s.home, quota), expected);
+  assert.deepEqual(await byKey(s.home), expected);
+  assert.equal(quota.currentAccount(s.home), key("b"));
+  renameSync(archived("a"), s.file("a"));
+  assert.deepEqual(await byKey(s.home, quota), expected, "taken out of the archive again");
+  copyFileSync(s.file("a"), archived("a"));
+  assert.deepEqual(await byKey(s.home, quota), expected, "in both places");
+  rmSync(path.join(s.home, "sessions"), { recursive: true });
+  assert.deepEqual(await byKey(s.home), expected);
+  assert.equal(quota.failed, false);
+});
+
+test("an archive that cannot be read is said", async () => {
+  const s = setup();
+  s.write("a", meta(0), count(1, slot(10)));
+  mkdirSync(path.join(s.home, "archived_sessions"), { mode: 0o000 });
+  const quota = new CodexQuota();
+  assert.equal((await read(s.home, quota)).length, 1);
+  assert.equal(quota.failed, true);
+  chmodSync(path.join(s.home, "archived_sessions"), 0o700);
 });
 
 test("flags a new format and clears the flag", async () => {
