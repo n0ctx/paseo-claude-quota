@@ -64,7 +64,7 @@ test("warns early about a weekly limit, but not about a short one", async () => 
   const other = start();
   await other.alerts.check(host(reading(60, 10, { weekReset: NOW + 4 * DAY })), HOUR, "zh-CN", NOW);
   assert.match(other.sent[0]!.title, /^Claude · 每周额度可能不够用$/);
-  assert.match(other.sent[0]!.body, /^目前已用 60%。预计 .+ 左右用完。.+ 重置。$/);
+  assert.match(other.sent[0]!.body, /^目前已用 60%。.+ 左右会用完。.+ 重置。$/);
 });
 
 test("both languages are complete sentences", async () => {
