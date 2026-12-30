@@ -1,6 +1,6 @@
 {
   "name": "paseo-claude-quota",
-  "version": "0.0.5",
+  "version": "0.0.4",
   "private": true,
   "description": "Shows your Claude and ChatGPT limits in the sidebar, collected from normal Claude Code, Codex and Pi sessions without querying Anthropic or OpenAI.",
   "type": "module",

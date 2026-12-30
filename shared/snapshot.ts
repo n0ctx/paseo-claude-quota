@@ -53,6 +53,13 @@ export const recheck = defineRpc({
   output: z.object({ commands: z.record(z.string(), z.array(z.string())).optional() }),
 });
 
+/** The app's language, for the notifications this host writes. */
+export const setLanguage = defineRpc({
+  name: "language.set",
+  input: z.object({ locale: z.string().max(35) }),
+  output: z.object({}),
+});
+
 export const deleteReadings = defineRpc({
   name: "readings.delete",
   input: z.object({}),

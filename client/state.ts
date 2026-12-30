@@ -1,8 +1,9 @@
-import { useSettings } from "@getpaseo/plugin/client";
+import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { displaySettings, fallbackDisplay, type Display } from "../shared/settings.ts";
-import type { Snapshot } from "../shared/snapshot.ts";
+import { setLanguage, type Snapshot } from "../shared/snapshot.ts";
 import { viewQuota, type Pinned, type Section } from "../shared/view.ts";
+import { useMessages } from "./messages.ts";
 import { allReadings, onReadings, ownReading } from "./readings.ts";
 
 /** The last values per host, so a popover opens with content instead of an empty frame. */
@@ -34,6 +35,15 @@ export function useDisplay(hostId: string): Display | null {
   const last = lastDisplay.get(hostId);
   if (last) return last;
   return settings.status === "loading" ? null : fallbackDisplay;
+}
+
+/** Tells the host which language its notifications should be in: the one of the app used last. */
+export function useSharedLanguage(): void {
+  const { locale } = useMessages();
+  const share = useRpc(setLanguage);
+  useEffect(() => {
+    share({ locale }).catch((error: unknown) => console.error("Could not share the language", error));
+  }, [locale]);
 }
 
 function useNow(): number {

@@ -136,6 +136,18 @@ export async function readDeletedAt(dataDir: string): Promise<number> {
   return parsed.success ? Date.parse(parsed.data.at) : 0;
 }
 
+const languageFile = (dataDir: string) => path.join(dataDir, "language.json");
+
+export function saveLanguage(dataDir: string, locale: string): void {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  writeFileSync(languageFile(dataDir), JSON.stringify({ locale }), { mode: 0o600 });
+}
+
+export async function readLanguage(dataDir: string): Promise<string> {
+  const parsed = z.object({ locale: z.string() }).safeParse(await readJson(languageFile(dataDir)));
+  return parsed.success ? parsed.data.locale : "en";
+}
+
 /** Collectors in running sessions cannot see the settings, so each looks for a file before it saves. */
 export function markHarnesses(dataDir: string, harnesses: Record<Harness, boolean>): void {
   for (const harness of HARNESSES) {

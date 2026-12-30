@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { hashAccountKey } from "@getpaseo/plugin/server/usage";
-import { formatCollected, formatDuration, formatPct, formatReset, formatRowValue, isStale, toneFor, type Language } from "../client/format.ts";
-import en from "../client/locales/en.ts";
+import { formatCollected, formatDuration, formatPct, formatReset, formatRowValue, isStale, toneFor, type Language } from "../shared/format.ts";
+import en from "../shared/locales/en.ts";
 import { allReadings, onReadings, ownReading, watchReadings } from "../client/readings.ts";
-import zhCN from "../client/locales/zh-CN.ts";
+import zhCN from "../shared/locales/zh-CN.ts";
 import { providerCommands, readBuiltIn, readPaseoConfig } from "../server/claude.ts";
 import { collectorLaunch } from "../server/launch.ts";
 import { codexHomes, readReadings, readSnapshot } from "../server/snapshot.ts";
@@ -17,7 +17,7 @@ import { chatgptSessionAccount, listAccounts, PRODUCTS, report, toReport, toUsag
 import { watchSnapshot } from "../server/watch.ts";
 import { commandChanges, isLoaded, isolatedCommand, sharedCommand } from "../shared/launch-command.ts";
 import { defaultDisplay, displaySettings, fallbackDisplay, STALE_AFTER_MS } from "../shared/settings.ts";
-import type { Reading } from "../shared/quota.ts";
+import { timeShare, type Reading } from "../shared/quota.ts";
 import type { Snapshot } from "../shared/snapshot.ts";
 import type { HostReadings } from "../shared/view.ts";
 
@@ -291,9 +291,11 @@ test("settings from before harnesses keep their meaning", async () => {
   const migrate = async (values: unknown) => displaySettings.schema.parse(await displaySettings.migrate?.(values, 1));
   const before = { measure: "left", staleAfter: "3h", showEmail: false };
   const added = { pinned: { claude: null, chatgpt: null }, terminals: { "claude-code": false, pi: false } };
-  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, ...added, sidebarLimits: "shortest", harnesses: ALL });
-  // Saved by 0.0.3, which has the same version number.
-  const { pinned: _pinned, terminals: _terminals, ...older } = defaultDisplay;
+  assert.deepEqual(await migrate({ ...before, sidebarLimits: "five_hour" }), { ...before, ...added, alerts: true, sidebarLimits: "shortest", harnesses: ALL });
+  // Saved by 0.0.3 and 0.0.4, which have the same version number.
+  const { alerts: _alerts, ...latest } = defaultDisplay;
+  assert.deepEqual(displaySettings.schema.parse(latest), defaultDisplay);
+  const { alerts: _, pinned: _pinned, terminals: _terminals, ...older } = defaultDisplay;
   assert.deepEqual(displaySettings.schema.parse(older), defaultDisplay);
   assert.equal((await migrate({ ...before, sidebarLimits: "seven_day" })).sidebarLimits, "longest");
   assert.equal((await migrate({ ...before, sidebarLimits: "both" })).sidebarLimits, "both");
@@ -473,4 +475,20 @@ test("subscribes again after a failure, but not after it stops", async (t) => {
   t.mock.timers.tick(30_000);
   assert.equal(refused.calls.length, 2);
   stopRefused();
+});
+
+test("the marker on a file from an older version is worked out from the clock, never from where it was", async () => {
+  const data = temp();
+  const file = save(data, A, 150, 600);
+  const before = readFileSync(file, "utf8");
+  const HOME = home("a");
+  const marker = async (now: number) => {
+    const [account] = listAccounts("claude", await hostAt(data, HOME), now);
+    return timeShare(account!.windows.find((w) => w.id === "seven_day")!, now, HOUR);
+  };
+  const exact = (now: number) => 100 * (1 - (Date.parse(at(600)) - now) / (168 * HOUR));
+  // Read 5 minutes ago. However often it is drawn, each place follows from that moment alone.
+  for (const now of [NOW, NOW + 60_000, NOW + 30 * 60_000, NOW]) assert.ok(Math.abs((await marker(now))! - exact(now)) < 1e-9);
+  assert.ok(Math.abs((await marker(NOW + 5 * HOUR))! - exact(NOW + 55 * 60_000)) < 1e-9, "stops an hour after the reading");
+  assert.equal(readFileSync(file, "utf8"), before, "drawing stores nothing");
 });

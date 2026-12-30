@@ -36,7 +36,9 @@ async function start(t: TestContext, first: State | Error) {
   // HOME too, because the plugin can add files to harness folders there.
   Object.assign(process.env, { HOME: home, PASEO_HOME: home, CODEX_HOME: path.join(home, "codex") });
   let state = first;
-  let changed = () => {};
+  const listeners = new Set<() => void>();
+  const sent: object[] = [];
+  const handlers = new Map<string, (input: object) => unknown>();
   const hooks = new Map<string, Hook>();
   const sources = new Map<string, { discover(scope: object): Promise<object[]> }>();
   const stop = contribute({
@@ -45,15 +47,18 @@ async function start(t: TestContext, first: State | Error) {
         if (state instanceof Error) throw state;
         return state;
       },
-      subscribe: (listener: () => void) => ((changed = listener), () => {}),
+      subscribe: (listener: () => void) => (listeners.add(listener), () => listeners.delete(listener)),
     }),
     addHook: (name: string, run: Hook) => hooks.set(name, run),
     registerUsageSource: (source: { id: string; discover(scope: object): Promise<object[]> }) => sources.set(source.id, source),
-    handle: () => {},
+    handle: ({ name }: { name: string }, run: (input: object) => unknown) => handlers.set(name, run),
+    notifications: { send: async (input: object) => (sent.push(input), { status: "sent", notificationId: "n" }) },
   } as unknown as PluginServerContext) as () => void;
   t.after(stop);
   await wait(200);
   return {
+    sent,
+    call: (name: string, input: object) => handlers.get(name)!(input),
     home,
     dataDir,
     session,
@@ -62,7 +67,7 @@ async function start(t: TestContext, first: State | Error) {
     chatgpt: () => sources.get("chatgpt-quota")!.discover({ kind: "global" }),
     choose: async (next: State | Error) => {
       state = next;
-      changed();
+      for (const listener of listeners) listener();
       await wait(200);
     },
   };
@@ -117,4 +122,14 @@ test("terminal collectors come and go with their switch and their harness", asyn
   assert.deepEqual(there(), [true, false], "unknown choices change nothing");
   await s.choose(ready());
   assert.deepEqual(there(), [false, false]);
+});
+
+test("a new reading over 80% notifies in the app's language, unless alerts are off", async (t) => {
+  const s = await start(t, { ...ready(), values: { ...ready().values, alerts: false } });
+  await s.call("language.set", { locale: "zh-CN" });
+  appendFileSync(s.session, count(81));
+  await wait(3500);
+  assert.deepEqual(s.sent, []);
+  await s.choose(ready());
+  assert.deepEqual(s.sent.map((input) => (input as { title: string }).title), ["ChatGPT · 每周额度已用 81%"], "said as soon as they are on");
 });

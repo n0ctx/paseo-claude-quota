@@ -4,12 +4,12 @@ import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 import chatgptIcon from "../shared/chatgpt.svg";
 import claudeIcon from "../shared/claude.svg";
-import { timeShare, type Account, type Harness, type QuotaWindow, type Subscription } from "../shared/quota.ts";
+import { forecast, timeShare, type Account, type Harness, type QuotaWindow, type Subscription } from "../shared/quota.ts";
 import { STALE_AFTER_MS, type Display } from "../shared/settings.ts";
 import type { Snapshot } from "../shared/snapshot.ts";
 import type { Section } from "../shared/view.ts";
-import { formatCollected, formatMoment, formatPct, formatReset, isStale, shownPct, toneFor } from "./format.ts";
-import { HARNESS_NAMES, longName, paceNote, sourceParts, spentScopes, SUBSCRIPTION_NAMES, type HostName } from "./labels.ts";
+import { formatCollected, formatMoment, formatPct, formatReset, isStale, shownPct, toneFor } from "../shared/format.ts";
+import { HARNESS_NAMES, longName, forecastNote, sourceParts, spentScopes, SUBSCRIPTION_NAMES, type HostName } from "../shared/labels.ts";
 import { useMessages } from "./messages.ts";
 
 export type Theme = PluginHostProps["theme"];
@@ -93,6 +93,7 @@ function WindowSection({
   const { usedPct } = window;
   const staleAfterMs = STALE_AFTER_MS[display.staleAfter];
   const passed = timeShare(window, now, staleAfterMs);
+  const ahead = forecast(window, now, staleAfterMs);
   const { sm = 13, lg = 17 } = theme.fontSize ?? {};
   const { foreground, foregroundMuted, statusWarning, statusDanger } = theme.colors;
   const old = window.observedAt < (collectedAt ?? "") && isStale(window.observedAt, now, staleAfterMs);
@@ -110,12 +111,16 @@ function WindowSection({
         </Text>
       </View>
       <Meter usedPct={usedPct} timeShare={passed} measure={display.measure} height={6} theme={theme} />
-      <Text style={{ color: foregroundMuted, fontSize: sm }}>
-        {window.spent === "unconfirmed" ? t("spent.before") : formatReset(window.resetsAt, now, language)}
-      </Text>
-      {usedPct === null || passed === null ? null : (
-        <Text style={{ color: foregroundMuted, fontSize: sm }}>{paceNote(usedPct, passed, t)}</Text>
-      )}
+      <View style={{ gap: 2 }}>
+        <Text style={{ color: foregroundMuted, fontSize: sm }}>
+          {window.spent === "unconfirmed" ? t("spent.before") : formatReset(window.resetsAt, now, language)}
+        </Text>
+        {ahead ? (
+          <Text style={{ color: ahead.verdict === "short" ? statusWarning : foregroundMuted, fontSize: sm }}>
+            {forecastNote(ahead, window, display.measure, now, language)}
+          </Text>
+        ) : null}
+      </View>
       {window.resetEarlyAt ? (
         <Text style={{ color: foregroundMuted, fontSize: sm }}>
           {t("resetEarly", { time: formatMoment(window.resetEarlyAt, now, language) })}

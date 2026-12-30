@@ -1,13 +1,12 @@
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import path from "node:path";
-import type { Snapshot } from "../shared/snapshot.ts";
 
 const SETTLE_MS = 150;
 /** Catches a failed watcher, window resets, account switches and config edits, which do not touch the data directory. */
 const RECHECK_MS = 30_000;
 
-/** Sends the snapshot now and whenever it changes. Returns the cleanup. */
-export function watchSnapshot(
+/** Sends what `read` gives now and whenever it changes. Returns the cleanup. */
+export function watchSnapshot<Snapshot>(
   dataDir: string,
   read: () => Promise<Snapshot>,
   push: (snapshot: Snapshot) => void,

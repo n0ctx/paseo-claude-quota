@@ -1,18 +1,19 @@
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { QuotaAlerts } from "./server/alerts.ts";
 import { providerCommands, readPaseoConfig, readSignedInAccount, usesOtherCredentials } from "./server/claude.ts";
 import { CodexQuota, watchCodex } from "./server/codex.ts";
 import { CollectorHealth, harnessOf } from "./server/health.ts";
 import { homeDir } from "./server/home.ts";
 import { collectorLaunch, piCollector } from "./server/launch.ts";
 import { claudeEnv, codexHomes, readReadings, readSnapshot } from "./server/snapshot.ts";
-import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readHostId } from "./server/store.ts";
+import { deleteSavedReadings, markHarnesses, pruneReadings, readDeletedAt, readHostId, readLanguage, saveLanguage } from "./server/store.ts";
 import { applyTerminal, type TerminalHarness, type TerminalState } from "./server/terminals.ts";
 import { chatgptSessionAccount, inputSchema, listAccounts, report, toUsageAccount } from "./server/usage.ts";
 import { watchSnapshot } from "./server/watch.ts";
 import { HARNESSES, type Harness, type Subscription } from "./shared/quota.ts";
 import { displaySettings, fallbackDisplay, STALE_AFTER_MS, type Display } from "./shared/settings.ts";
-import { deleteReadings, quotaWatch, recheck } from "./shared/snapshot.ts";
+import { deleteReadings, quotaWatch, recheck, setLanguage } from "./shared/snapshot.ts";
 import type { HostReadings } from "./shared/view.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -112,6 +113,25 @@ export default function contribute(server: PluginServerContext) {
     const claude = sessionEnv ?? claudeEnv(await readPaseoConfig(paseoHome), env);
     return { readings: await readReadings(dataDir, codex, claude), harnesses, showEmail };
   };
+  const alerts = new QuotaAlerts(dataDir, (input) => server.notifications.send(input));
+  const stopAlerts = watchSnapshot(
+    dataDir,
+    async () => ({ host: await readHost(), display: await readDisplay() }),
+    ({ host, display }) => {
+      if (display.alerts) void readLanguage(dataDir).then((locale) => alerts.check(host, STALE_AFTER_MS[display.staleAfter], locale));
+    },
+    (listener) => {
+      const unsubscribe = [settings.subscribe(listener), codex.onChange(listener)];
+      return () => {
+        for (const stop of unsubscribe) stop();
+      };
+    },
+  );
+  server.handle(setLanguage, async ({ locale }) => {
+    saveLanguage(dataDir, locale);
+    return {};
+  });
+
   const usageSource = (subscription: Subscription) => ({
     cacheTtlMs: 15_000,
     input: inputSchema,
@@ -197,6 +217,7 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     stopped = true;
     unsubscribeSettings();
+    stopAlerts();
     stopCodex?.();
   };
 }

@@ -62,13 +62,23 @@ export function formatMoment(iso: string, now: number, { locale }: Language): st
 
 const formatClock = (time: Date, locale: string) => time.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
 
+const sameDay = (a: number, b: number) => new Date(a).toDateString() === new Date(b).toDateString();
+
+/** A time that is only an estimate: to 10 minutes, or to the hour for a limit of a day or longer. */
+export function formatRough(at: number, durationSeconds: number | null, now: number, language: Language): string {
+  const step = (durationSeconds ?? 0) < 86_400 ? 10 * 60_000 : 60 * 60_000;
+  // Rounded in local time, which is not a whole number of hours from UTC everywhere.
+  const offset = new Date(at).getTimezoneOffset() * 60_000;
+  const rounded = Math.ceil((at - offset) / step) * step + offset;
+  return sameDay(rounded, now) ? formatClock(new Date(rounded), language.locale) : formatMoment(new Date(rounded).toISOString(), now, language);
+}
+
 export function formatReset(resetsAt: string | null, now: number, language: Language): string {
   const at = new Date(resetsAt ?? "");
   if (!(at.getTime() > now)) return language.t("hasReset");
-  const sameDay = at.toDateString() === new Date(now).toDateString();
   return language.t("resetsIn", {
     duration: formatDuration(at.getTime() - now, language),
-    time: sameDay ? formatClock(at, language.locale) : formatMoment(at.toISOString(), now, language),
+    time: sameDay(at.getTime(), now) ? formatClock(at, language.locale) : formatMoment(at.toISOString(), now, language),
   });
 }
 

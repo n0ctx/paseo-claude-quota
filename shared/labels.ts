@@ -1,8 +1,11 @@
-import type { Account, Harness, QuotaWindow, Source, Subscription } from "../shared/quota.ts";
-import type { Display } from "../shared/settings.ts";
-import type { useMessages } from "./messages.ts";
+import { formatRough, shownPct, type Language } from "./format.ts";
+import type en from "./locales/en.ts";
+import type { Account, Forecast, Harness, QuotaWindow, Source, Subscription } from "./quota.ts";
+import type { Display } from "./settings.ts";
 
-type Translate = ReturnType<typeof useMessages>["t"];
+type Keys<T> = { [K in keyof T & string]: T[K] extends string ? K : `${K}.${Keys<T[K]>}` }[keyof T & string];
+/** Gives a message in the reader's language. The app and the host each have their own way to do so. */
+export type Translate = (key: Keys<typeof en>, values?: Record<string, string | number>) => string;
 
 /** Product names, the same in every language. */
 export const SUBSCRIPTION_NAMES: Record<Subscription, string> = { claude: "Claude", chatgpt: "ChatGPT" };
@@ -73,10 +76,16 @@ export function spentScopes({ windows }: Pick<Account, "windows">): QuotaWindow[
   return windows.filter(({ scope, spent }) => scope !== null && spent !== null);
 }
 
-/** How far use is ahead of or behind an even pace, in points. */
-export function paceNote(usedPct: number, timeShare: number, t: Translate): string {
-  const ahead = Math.round(usedPct - timeShare);
-  if (ahead === 0) return t("pace.even");
-  const value = Math.abs(ahead);
-  return t(ahead > 0 ? "pace.over" : "pace.under", { points: t(value === 1 ? "pace.point" : "pace.points", { value }) });
+/** What a limit comes to at this rate, in a few words that stand below its reset time. */
+export function forecastNote(
+  { verdict, usedPct, runsOutAt }: Forecast,
+  { durationSeconds }: QuotaWindow,
+  measure: Display["measure"],
+  now: number,
+  language: Language & { t: Translate },
+): string {
+  const { t } = language;
+  if (verdict === "short") return t("forecast.short", { time: formatRough(runsOutAt, durationSeconds, now, language) });
+  if (verdict === "close") return t("forecast.close");
+  return t(`forecast.${measure}`, { value: shownPct(usedPct, measure) });
 }

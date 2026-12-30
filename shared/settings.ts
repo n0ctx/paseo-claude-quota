@@ -17,6 +17,8 @@ export const displaySettings = defineSettings({
     measure: z.enum(["used", "left"]).default("used"),
     staleAfter: z.enum(["30m", "1h", "3h", "12h"]).default("1h"),
     showEmail: z.boolean().default(true),
+    /** Notifications when a limit is nearly used up or likely to run out early. */
+    alerts: z.boolean().default(true),
     /** Off stops collecting from the harness as well as showing it. */
     harnesses: z
       .object({

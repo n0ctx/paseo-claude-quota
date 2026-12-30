@@ -6,11 +6,11 @@ import { timeShare, type QuotaWindow, type Subscription } from "../shared/quota.
 import { STALE_AFTER_MS, type Display } from "../shared/settings.ts";
 import type { Section } from "../shared/view.ts";
 import { AccountSection, ICONS, Meter, SectionNote, type Theme } from "./account.tsx";
-import { formatRowValue, isStale } from "./format.ts";
-import { rowWindows, shortName, spentScopes, SUBSCRIPTION_NAMES } from "./labels.ts";
+import { formatRowValue, isStale } from "../shared/format.ts";
+import { rowWindows, shortName, spentScopes, SUBSCRIPTION_NAMES } from "../shared/labels.ts";
 import { useMessages } from "./messages.ts";
 import { PinButton } from "./pin.tsx";
-import { useDisplay, useQuota } from "./state.ts";
+import { useDisplay, useQuota, useSharedLanguage } from "./state.ts";
 
 function RowMeter({
   window,
@@ -148,6 +148,7 @@ export function createQuotaRows(openSettings: () => void) {
   return function QuotaRows({ theme, host, openPopover }: PluginSidebarItemProps) {
     const display = useDisplay(host.id);
     const quota = useQuota(display?.pinned);
+    useSharedLanguage();
     if (!quota || !display) return null;
     return (
       <>

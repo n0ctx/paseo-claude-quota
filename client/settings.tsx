@@ -16,8 +16,8 @@ import { HARNESSES, type Harness } from "../shared/quota.ts";
 import { displaySettings, type Display } from "../shared/settings.ts";
 import { deleteReadings, recheck, type Snapshot } from "../shared/snapshot.ts";
 import { AccountSection, SectionNote, type Theme } from "./account.tsx";
-import { formatCollected } from "./format.ts";
-import { HARNESS_NAMES } from "./labels.ts";
+import { formatCollected } from "../shared/format.ts";
+import { HARNESS_NAMES } from "../shared/labels.ts";
 import { useMessages } from "./messages.ts";
 import { PinButton } from "./pin.tsx";
 import { useDisplay, useQuota, type Quota } from "./state.ts";
@@ -168,6 +168,26 @@ function TerminalSection({ quota }: { quota: Quota | null }) {
             />
           );
         })}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function AlertSection() {
+  const { t } = useMessages();
+  const settings = useSettings(displaySettings);
+  if (settings.status !== "ready") return null;
+  const { values, revision, saving } = settings;
+  return (
+    <SettingsSection title={t("settings.alerts")}>
+      <SettingsCard>
+        <SettingsSwitch
+          label={t("settings.alertsSwitch")}
+          hint={t("settings.alertsHint")}
+          value={values.alerts}
+          onValueChange={(alerts) => void settings.save({ ...values, alerts }, revision)}
+          disabled={saving}
+        />
       </SettingsCard>
     </SettingsSection>
   );
@@ -335,6 +355,7 @@ export function SettingsScreen({ theme, host }: PluginSurfaceProps) {
       {quota && display ? <Readings quota={quota} display={display} hostId={host.id} theme={theme} /> : null}
       <HarnessSection quota={quota} />
       <TerminalSection quota={quota} />
+      <AlertSection />
       <DisplaySection />
       <SettingsSection title={t("settings.source")}>
         <SettingsCard>

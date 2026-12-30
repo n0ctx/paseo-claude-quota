@@ -18,5 +18,6 @@ export default function contribute(client: PluginClientContext) {
     context: "global",
     onSelect: openSettings,
   });
+  client.onNotificationOpen((context) => context.openSettings(SETTINGS_ID));
   return watchReadings(client);
 }

@@ -223,6 +223,34 @@ export function timeShare({ usedPct, resetsAt, durationSeconds, observedAt }: Qu
   return Math.min(100, Math.max(0, 100 * (1 - left)));
 }
 
+/** Before this share of a period has passed, a few busy minutes would decide the whole forecast. */
+const FORECAST_FROM_PCT = 10;
+/** A forecast this near to 100% could go either way. */
+const CLOSE_PCT = 5;
+
+export interface Forecast {
+  /** "close" is within a few points of using all of it. */
+  verdict: "enough" | "close" | "short";
+  /** The share used by the reset. Above 100 if the limit runs out first. */
+  usedPct: number;
+  /** When the limit runs out, or would after the reset. */
+  runsOutAt: number;
+}
+
+/** Where a limit ends up if use goes on as it has so far in this period. Null when it is too early to say. */
+export function forecast(window: QuotaWindow, now: number, staleAfterMs: number): Forecast | null {
+  const passed = timeShare(window, now, staleAfterMs);
+  const { usedPct, resetsAt, durationSeconds } = window;
+  if (passed === null || passed < FORECAST_FROM_PCT || !usedPct || resetsAt === null || durationSeconds === null) return null;
+  const length = durationSeconds * 1000;
+  const runsOutAt = time(resetsAt) - length + (length * passed) / usedPct;
+  // An old number can point to a time that is over.
+  if (runsOutAt <= now) return null;
+  const atReset = (100 * usedPct) / passed;
+  const verdict = atReset > 100 + CLOSE_PCT ? "short" : atReset >= 100 - CLOSE_PCT ? "close" : "enough";
+  return { verdict, usedPct: atReset, runsOutAt };
+}
+
 /** The later one, unless it only repeats a number from before the other was seen in the same period. */
 function supersedes(a: SavedWindow, b: SavedWindow): boolean {
   if (time(a.observedAt) <= time(b.observedAt)) return outdated(b, a);

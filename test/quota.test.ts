@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import en from "../client/locales/en.ts";
-import { longName, paceNote, rowWindows, shortName, sourceParts, spentScopes } from "../client/labels.ts";
-import { combine, replacedBy, timeShare, type Reading, type SavedWindow } from "../shared/quota.ts";
+import en from "../shared/locales/en.ts";
+import { forecastNote, longName, rowWindows, shortName, sourceParts, spentScopes } from "../shared/labels.ts";
+import { combine, forecast, replacedBy, timeShare, type Reading, type SavedWindow } from "../shared/quota.ts";
 import { viewQuota, type HostReadings } from "../shared/view.ts";
 
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
@@ -271,5 +271,27 @@ test("an even pace moves with the time until the number is stale", () => {
   assert.deepEqual([share(five(0, 0, 150)), share(five(100, 0, 150)), share(five(40, -60, -1))], [null, null, null]);
   assert.equal(share({ ...five(40, 0, 150), durationSeconds: null }), null);
   assert.equal(share(five(40, 0, 400)), 0, "a reset further away than the period is long");
-  assert.deepEqual([paceNote(40, 53.2, t), paceNote(60, 52, t), paceNote(50.3, 50, t), paceNote(51, 50, t)], ["13 points under an even pace", "8 points over an even pace", "On an even pace", "1 point over an even pace"]);
+});
+
+test("a forecast follows the marker, and says nothing before it can know", () => {
+  const HOUR = 60 * 60_000;
+  const look = (window: SavedWindow, now = NOW, measure: "used" | "left" = "used", locale = "en") => {
+    const open = accounts(host(claude({ windows: [window] })))[0]!.windows[0]!;
+    const ahead = forecast(open, now, HOUR);
+    const english = Object.assign(t, {});
+    return ahead && [ahead.verdict, Math.round(ahead.usedPct), forecastNote(ahead, open, measure, now, { locale, t: english as never })];
+  };
+  assert.deepEqual(look(five(20, 0, 150)), ["enough", 40, "About 40% used by the reset"]);
+  assert.deepEqual(look(five(20, 0, 150), NOW, "left"), ["enough", 40, "About 60% left at the reset"]);
+  assert.deepEqual(look(five(50, 0, 150)), ["close", 100, "Just about lasts until the reset"]);
+  const short = look(five(75, 0, 150));
+  assert.deepEqual(short?.slice(0, 2), ["short", 150]);
+  assert.match(String(short?.[2]), /^Runs out around \d{1,2}:\d0\s[AP]M$/);
+  assert.equal(look(five(30, 0, 280)), null, "less than a tenth of the period has passed");
+  assert.equal(look(five(0, 0, 150)), null);
+  assert.equal(look(five(100, 0, 150)), null);
+  assert.equal(look(five(75, -120, 60)), null, "an old number whose forecast time is over");
+  // Used 60% in half the week: the rest lasts a third of a week.
+  const week = seven(60, 0, 3.5 * DAY);
+  assert.equal(forecast({ ...week, resetEarlyAt: null, spent: null }, NOW, HOUR)?.runsOutAt, NOW + (3.5 * DAY * 60_000 * 2) / 3);
 });

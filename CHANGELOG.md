@@ -1,7 +1,9 @@
 # Changelog
 
-## 0.0.5
+## Unreleased
 
+- The details say where each limit is heading: how much will be used by the reset, or when it runs out. This replaces the line that compared you with an even pace.
+- A notification tells you once at 80%, once at 95%, and when a weekly limit is likely to run out early. It is on by default, and you can turn it off in settings.
 - The line for an even pace now moves with the time between readings. It stops once the reading is old.
 
 ## 0.0.4
